@@ -106,7 +106,7 @@ pub async fn csrf_guard(req: Request<Body>, next: Next) -> Result<Response, AppE
         method,
         Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     );
-    if !is_mutating || !req.uri().path().starts_with("/api/v1/") {
+    if !is_mutating {
         return Ok(next.run(req).await);
     }
 

@@ -2,13 +2,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::config::AppConfig;
 use crate::auth::rate_limit::LoginRateLimiter;
+use crate::config::AppConfig;
+use crate::runtime::ContainerRuntime;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: AppConfig,
     pub db: sqlx::SqlitePool,
+    pub runtime: Arc<dyn ContainerRuntime>,
     pub rate_limiter: Arc<LoginRateLimiter>,
     pub two_fa_challenges: Arc<Mutex<HashMap<String, PendingTwoFaChallenge>>>,
 }
@@ -20,10 +22,15 @@ pub struct PendingTwoFaChallenge {
 }
 
 impl AppState {
-    pub fn new(config: AppConfig, db: sqlx::SqlitePool) -> Self {
+    pub fn new(
+        config: AppConfig,
+        db: sqlx::SqlitePool,
+        runtime: Arc<dyn ContainerRuntime>,
+    ) -> Self {
         Self {
             config,
             db,
+            runtime,
             rate_limiter: Arc::new(LoginRateLimiter::new(Duration::from_secs(300), 10)),
             two_fa_challenges: Arc::new(Mutex::new(HashMap::new())),
         }
