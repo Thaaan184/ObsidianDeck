@@ -1,6 +1,6 @@
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,9 @@ use uuid::Uuid;
 use crate::audit::record_audit;
 use crate::auth::middleware::{extract_client_ip, AuthUser};
 use crate::auth::password::{hash_password, validate_password_policy};
-use crate::auth::rbac::{can_manage_target_user, has_global_permission, GlobalPermission, Role};
+use crate::auth::rbac::{
+    can_manage_target_user, has_global_permission, GlobalPermission, Role, ServerPermission,
+};
 use crate::error::{AppError, AppResult};
 use crate::AppState;
 
@@ -17,6 +19,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(list_users).post(create_user))
         .route("/{id}", patch(update_user).delete(delete_user))
+        .route("/{id}/servers/{server_id}", put(assign_server_permissions))
 }
 
 #[derive(Serialize)]
@@ -356,4 +359,82 @@ async fn delete_user(
     .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct AssignServerPermissionsRequest {
+    pub permissions: Vec<ServerPermission>,
+}
+
+async fn assign_server_permissions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path((target_id, server_id)): Path<(String, String)>,
+    Json(payload): Json<AssignServerPermissionsRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !has_global_permission(&auth_user.as_actor(), GlobalPermission::UsersManage) {
+        return Err(AppError::Forbidden(
+            "Missing users.manage permission.".to_string(),
+        ));
+    }
+
+    let target_exists: Option<(String,)> = sqlx::query_as("SELECT role FROM users WHERE id = ?")
+        .bind(&target_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let Some((target_role,)) = target_exists else {
+        return Err(AppError::NotFound("User not found.".to_string()));
+    };
+    if target_role == "owner" {
+        return Err(AppError::BadRequest(
+            "Owner implicitly holds all server permissions.".to_string(),
+        ));
+    }
+
+    let server_exists: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM servers WHERE id = ?")
+        .bind(&server_id)
+        .fetch_one(&state.db)
+        .await?;
+    if server_exists.0 == 0 {
+        return Err(AppError::NotFound("Server not found.".to_string()));
+    }
+
+    if payload.permissions.is_empty() {
+        sqlx::query("DELETE FROM server_permissions WHERE user_id = ? AND server_id = ?")
+            .bind(&target_id)
+            .bind(&server_id)
+            .execute(&state.db)
+            .await?;
+    } else {
+        let perms_json =
+            serde_json::to_string(&payload.permissions).unwrap_or_else(|_| "[]".into());
+        sqlx::query(
+            "INSERT INTO server_permissions (user_id, server_id, permissions) VALUES (?, ?, ?)
+             ON CONFLICT(user_id, server_id) DO UPDATE SET permissions = excluded.permissions",
+        )
+        .bind(&target_id)
+        .bind(&server_id)
+        .bind(&perms_json)
+        .execute(&state.db)
+        .await?;
+    }
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "users.server_permissions_updated",
+        Some("server"),
+        Some(&server_id),
+        Some(serde_json::json!({ "target_user_id": target_id, "permissions": payload.permissions })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "user_id": target_id,
+        "server_id": server_id,
+        "permissions": payload.permissions
+    })))
 }

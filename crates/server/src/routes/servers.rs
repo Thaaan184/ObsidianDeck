@@ -1,19 +1,38 @@
-use axum::extract::State;
-use axum::routing::get;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::time::Duration;
+use uuid::Uuid;
 
-use crate::auth::middleware::AuthUser;
-use crate::auth::rbac::{has_global_permission, GlobalPermission, Role};
-use crate::error::AppResult;
+use crate::audit::record_audit;
+use crate::auth::middleware::{extract_client_ip, AuthUser};
+use crate::auth::rbac::{has_global_permission, GlobalPermission, Role, ServerPermission};
+use crate::error::{AppError, AppResult};
+use crate::minecraft::provisioner::provision_server_files;
+use crate::minecraft::versions::{
+    build_jvm_command, calculate_container_memory_mb, docker_image_for_java,
+    recommended_java_version, JvmPreset, ServerSoftware,
+};
+use crate::runtime::{ContainerRuntimeState, ContainerStatsSnapshot, ServerContainerSpec};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/", get(list_servers))
+    Router::new()
+        .route("/catalog/{software}", get(get_software_catalog))
+        .route("/", get(list_servers).post(create_server))
+        .route("/{id}", get(get_server).delete(delete_server))
+        .route("/{id}/power", post(power_server))
+        .route("/{id}/command", post(send_server_command))
+        .route("/{id}/ws", get(server_console_ws))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
-struct ServerSummary {
+struct ServerRow {
     id: String,
     name: String,
     slug: String,
@@ -24,37 +43,678 @@ struct ServerSummary {
     container_memory_mb: i64,
     port: i64,
     status: String,
+    container_id: Option<String>,
     auto_sleep_enabled: bool,
+    jvm_preset: String,
+    custom_jvm_args: String,
+    docker_image: String,
+    startup_jar: String,
+    loader_version: Option<String>,
+    last_exit_code: Option<i64>,
+    last_oom_killed: bool,
+    last_error: Option<String>,
     created_at: String,
+}
+
+#[derive(Deserialize)]
+pub struct CreateServerRequest {
+    pub name: String,
+    pub software: ServerSoftware,
+    pub mc_version: String,
+    pub memory_mb: i64,
+    pub port: u16,
+    #[serde(default = "default_preset")]
+    pub jvm_preset: JvmPreset,
+    #[serde(default)]
+    pub custom_jvm_args: String,
+    pub java_version: Option<i64>,
+    pub eula_accepted: bool,
+    #[serde(default)]
+    pub start_after_create: bool,
+}
+
+fn default_preset() -> JvmPreset {
+    JvmPreset::Aikar
+}
+
+#[derive(Deserialize)]
+pub struct DeleteServerQuery {
+    pub delete_files: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerAction {
+    Start,
+    Stop,
+    Restart,
+    Kill,
+}
+
+#[derive(Deserialize)]
+pub struct PowerRequest {
+    pub action: PowerAction,
+}
+
+#[derive(Deserialize)]
+pub struct CommandRequest {
+    pub command: String,
+}
+
+async fn resolve_server_permissions(
+    state: &AppState,
+    user: &AuthUser,
+    server_id: &str,
+) -> AppResult<HashSet<ServerPermission>> {
+    if user.role == Role::Owner || user.role == Role::SubAdmin {
+        return Ok([
+            ServerPermission::ConsoleRead,
+            ServerPermission::ConsoleWrite,
+            ServerPermission::PowerControl,
+            ServerPermission::FilesRead,
+            ServerPermission::FilesWrite,
+            ServerPermission::SftpAccess,
+            ServerPermission::ModsManage,
+            ServerPermission::BackupsManage,
+            ServerPermission::ConfigEdit,
+            ServerPermission::PlayersManage,
+            ServerPermission::StartupEdit,
+        ]
+        .into_iter()
+        .collect());
+    }
+
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT permissions FROM server_permissions WHERE user_id = ? AND server_id = ?",
+    )
+    .bind(&user.id)
+    .bind(server_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((raw,)) = row else {
+        return Ok(HashSet::new());
+    };
+    let parsed: Vec<ServerPermission> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(parsed.into_iter().collect())
+}
+
+async fn require_server_perm(
+    state: &AppState,
+    user: &AuthUser,
+    server_id: &str,
+    needed: ServerPermission,
+) -> AppResult<ServerRow> {
+    let server = sqlx::query_as::<_, ServerRow>(
+        "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
+         FROM servers WHERE id = ?",
+    )
+    .bind(server_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
+
+    let perms = resolve_server_permissions(state, user, server_id).await?;
+    if !perms.contains(&needed) {
+        return Err(AppError::Forbidden(
+            "You do not have permission for this server action.".to_string(),
+        ));
+    }
+    Ok(server)
+}
+
+async fn sync_server_runtime_status(state: &AppState, server: &mut ServerRow) {
+    let Some(ref cid) = server.container_id else {
+        return;
+    };
+    if let Ok(rt) = state.runtime.inspect_server(cid).await {
+        let next_status = if !rt.exists {
+            "stopped".to_string()
+        } else {
+            rt.status.clone()
+        };
+        if next_status != server.status
+            || rt.oom_killed != server.last_oom_killed
+            || rt.exit_code != server.last_exit_code
+        {
+            server.status = next_status.clone();
+            server.last_oom_killed = rt.oom_killed;
+            server.last_exit_code = rt.exit_code;
+            let _ = sqlx::query(
+                "UPDATE servers SET status = ?, last_oom_killed = ?, last_exit_code = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&server.status)
+            .bind(if server.last_oom_killed { 1 } else { 0 })
+            .bind(server.last_exit_code)
+            .bind(Utc::now().to_rfc3339())
+            .bind(&server.id)
+            .execute(&state.db)
+            .await;
+        }
+    }
+}
+
+async fn get_software_catalog(
+    State(state): State<AppState>,
+    _auth_user: AuthUser,
+    Path(software_raw): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let software = ServerSoftware::parse(&software_raw)
+        .ok_or_else(|| AppError::BadRequest(format!("Unsupported software '{software_raw}'.")))?;
+    let catalog = state.catalog.list_versions(software).await?;
+    Ok(Json(serde_json::json!({ "catalog": catalog })))
 }
 
 async fn list_servers(
     State(state): State<AppState>,
     auth_user: AuthUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    let can_see_all = auth_user.role == Role::Owner
-        || has_global_permission(&auth_user.as_actor(), GlobalPermission::ServersCreate)
-        || has_global_permission(&auth_user.as_actor(), GlobalPermission::ServersDelete);
+    let can_see_all = auth_user.role == Role::Owner || auth_user.role == Role::SubAdmin;
 
-    let servers = if can_see_all {
-        sqlx::query_as::<_, ServerSummary>(
-            "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, auto_sleep_enabled, created_at
-             FROM servers ORDER BY name ASC",
+    let mut servers = if can_see_all {
+        sqlx::query_as::<_, ServerRow>(
+            "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
+             FROM servers ORDER BY created_at DESC",
         )
         .fetch_all(&state.db)
         .await?
     } else {
-        sqlx::query_as::<_, ServerSummary>(
-            "SELECT s.id, s.name, s.slug, s.software, s.mc_version, s.java_version, s.memory_mb, s.container_memory_mb, s.port, s.status, s.auto_sleep_enabled, s.created_at
+        sqlx::query_as::<_, ServerRow>(
+            "SELECT s.id, s.name, s.slug, s.software, s.mc_version, s.java_version, s.memory_mb, s.container_memory_mb, s.port, s.status, s.container_id, s.auto_sleep_enabled, s.jvm_preset, s.custom_jvm_args, s.docker_image, s.startup_jar, s.loader_version, s.last_exit_code, s.last_oom_killed, s.last_error, s.created_at
              FROM servers s
              INNER JOIN server_permissions sp ON sp.server_id = s.id
              WHERE sp.user_id = ?
-             ORDER BY s.name ASC",
+             ORDER BY s.created_at DESC",
         )
         .bind(&auth_user.id)
         .fetch_all(&state.db)
         .await?
     };
 
+    for srv in &mut servers {
+        sync_server_runtime_status(&state, srv).await;
+    }
+
     Ok(Json(serde_json::json!({ "servers": servers })))
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in name.trim().to_ascii_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+async fn create_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Json(payload): Json<CreateServerRequest>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    if !has_global_permission(&auth_user.as_actor(), GlobalPermission::ServersCreate) {
+        return Err(AppError::Forbidden(
+            "Missing servers.create permission.".to_string(),
+        ));
+    }
+
+    if !payload.eula_accepted {
+        return Err(AppError::BadRequest(
+            "You must accept the Minecraft EULA before creating a server.".to_string(),
+        ));
+    }
+
+    let name = payload.name.trim().to_string();
+    if name.len() < 2 || name.len() > 48 {
+        return Err(AppError::BadRequest(
+            "Server name must be between 2 and 48 characters.".to_string(),
+        ));
+    }
+
+    if payload.mc_version.trim().is_empty() || payload.mc_version.len() > 32 {
+        return Err(AppError::BadRequest("Invalid Minecraft version.".to_string()));
+    }
+    if !(512..=65536).contains(&payload.memory_mb) {
+        return Err(AppError::BadRequest(
+            "Memory allocation must be between 512 MB and 65536 MB.".to_string(),
+        ));
+    }
+    if payload.port < 1024 {
+        return Err(AppError::BadRequest(
+            "Server port must be 1024 or higher.".to_string(),
+        ));
+    }
+
+    let port_taken: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM servers WHERE port = ?")
+        .bind(payload.port as i64)
+        .fetch_one(&state.db)
+        .await?;
+    if port_taken.0 > 0 {
+        return Err(AppError::Conflict(format!(
+            "Port {} is already assigned to another server.",
+            payload.port
+        )));
+    }
+
+    let base_slug = slugify(&name);
+    let server_id = Uuid::new_v4().to_string();
+    let short_id = &server_id[..8];
+    let slug = if base_slug.is_empty() {
+        format!("mc-{short_id}")
+    } else {
+        format!("{base_slug}-{short_id}")
+    };
+
+    let java_version = payload
+        .java_version
+        .filter(|v| matches!(v, 8 | 17 | 21))
+        .unwrap_or_else(|| recommended_java_version(payload.software, payload.mc_version.trim()));
+    let docker_image = docker_image_for_java(java_version).to_string();
+    let container_memory_mb = calculate_container_memory_mb(payload.memory_mb);
+
+    let panel_server_dir = state.config.data_dir.join("servers").join(&server_id);
+    let artifact = provision_server_files(
+        &state.catalog,
+        &panel_server_dir,
+        payload.software,
+        payload.mc_version.trim(),
+        &name,
+        state.config.allow_mock_runtime,
+    )
+    .await?;
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO servers (id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&server_id)
+    .bind(&name)
+    .bind(&slug)
+    .bind(payload.software.as_str())
+    .bind(payload.mc_version.trim())
+    .bind(java_version)
+    .bind(payload.memory_mb)
+    .bind(container_memory_mb)
+    .bind(payload.port as i64)
+    .bind(payload.jvm_preset.as_str())
+    .bind(payload.custom_jvm_args.trim())
+    .bind(&docker_image)
+    .bind(&artifact.startup_jar)
+    .bind(&artifact.loader_version)
+    .bind(&now)
+    .bind(&now)
+    .execute(&state.db)
+    .await?;
+
+    let mut server = sqlx::query_as::<_, ServerRow>(
+        "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
+         FROM servers WHERE id = ?",
+    )
+    .bind(&server_id)
+    .fetch_one(&state.db)
+    .await?;
+
+    if payload.start_after_create {
+        start_server_container(&state, &mut server).await?;
+    }
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "servers.created",
+        Some("server"),
+        Some(&server_id),
+        Some(serde_json::json!({
+            "name": name,
+            "software": payload.software,
+            "mc_version": payload.mc_version,
+            "port": payload.port,
+            "memory_mb": payload.memory_mb
+        })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "server": server }))))
+}
+
+async fn get_server(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let mut server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleRead).await?;
+    sync_server_runtime_status(&state, &mut server).await;
+
+    let runtime_state = if let Some(ref cid) = server.container_id {
+        state.runtime.inspect_server(cid).await.unwrap_or_default()
+    } else {
+        ContainerRuntimeState::default()
+    };
+    let stats = if let Some(ref cid) = server.container_id
+        && runtime_state.running
+    {
+        state.runtime.stats_snapshot(cid).await.unwrap_or_default()
+    } else {
+        ContainerStatsSnapshot::default()
+    };
+
+    let perms: Vec<ServerPermission> = resolve_server_permissions(&state, &auth_user, &id)
+        .await?
+        .into_iter()
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "server": server,
+        "runtime": runtime_state,
+        "stats": stats,
+        "permissions": perms
+    })))
+}
+
+async fn delete_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Query(query): Query<DeleteServerQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !has_global_permission(&auth_user.as_actor(), GlobalPermission::ServersDelete) {
+        return Err(AppError::Forbidden(
+            "Missing servers.delete permission.".to_string(),
+        ));
+    }
+
+    let server = sqlx::query_as::<_, ServerRow>(
+        "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
+         FROM servers WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
+
+    if let Some(ref cid) = server.container_id {
+        state.runtime.remove_container(cid).await?;
+    }
+
+    sqlx::query("DELETE FROM servers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+
+    if query.delete_files.unwrap_or(false) {
+        let dir = state.config.data_dir.join("servers").join(&id);
+        if dir.exists() {
+            tokio::fs::remove_dir_all(&dir)
+                .await
+                .map_err(|e| AppError::Internal(format!("failed to remove server files: {e}")))?;
+        }
+    }
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "servers.deleted",
+        Some("server"),
+        Some(&id),
+        Some(serde_json::json!({ "name": server.name, "delete_files": query.delete_files.unwrap_or(false) })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn start_server_container(state: &AppState, server: &mut ServerRow) -> AppResult<()> {
+    if let Some(ref old_cid) = server.container_id {
+        let _ = state.runtime.remove_container(old_cid).await;
+    }
+
+    let software = ServerSoftware::parse(&server.software).unwrap_or(ServerSoftware::Paper);
+    let preset = JvmPreset::parse(&server.jvm_preset).unwrap_or(JvmPreset::Aikar);
+    let cmd = build_jvm_command(
+        server.memory_mb,
+        server.java_version,
+        preset,
+        &server.custom_jvm_args,
+        &server.startup_jar,
+        software.is_proxy(),
+    );
+
+    let host_dir = state
+        .config
+        .host_data_dir
+        .join("servers")
+        .join(&server.id)
+        .to_string_lossy()
+        .into_owned();
+
+    let spec = ServerContainerSpec {
+        server_id: server.id.clone(),
+        container_name: format!("obsidiandeck-mc-{}", &server.id[..8]),
+        image: server.docker_image.clone(),
+        host_data_dir: host_dir,
+        host_port: server.port as u16,
+        container_memory_mb: server.container_memory_mb,
+        cmd,
+    };
+
+    let container_id = state.runtime.create_and_start_server(&spec).await?;
+    server.container_id = Some(container_id.clone());
+    server.status = "online".to_string();
+    server.last_oom_killed = false;
+    server.last_exit_code = None;
+    server.last_error = None;
+
+    sqlx::query(
+        "UPDATE servers SET container_id = ?, status = 'online', last_oom_killed = 0, last_exit_code = NULL, last_error = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(&container_id)
+    .bind(Utc::now().to_rfc3339())
+    .bind(&server.id)
+    .execute(&state.db)
+    .await?;
+
+    Ok(())
+}
+
+async fn power_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(payload): Json<PowerRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let mut server = require_server_perm(&state, &auth_user, &id, ServerPermission::PowerControl).await?;
+
+    let action_name = match payload.action {
+        PowerAction::Start => {
+            start_server_container(&state, &mut server).await?;
+            "servers.power_start"
+        }
+        PowerAction::Stop => {
+            if let Some(ref cid) = server.container_id {
+                state.runtime.stop_server(cid).await?;
+            }
+            server.status = "stopped".to_string();
+            sqlx::query("UPDATE servers SET status = 'stopped', updated_at = ? WHERE id = ?")
+                .bind(Utc::now().to_rfc3339())
+                .bind(&server.id)
+                .execute(&state.db)
+                .await?;
+            "servers.power_stop"
+        }
+        PowerAction::Restart => {
+            if let Some(ref cid) = server.container_id {
+                let _ = state.runtime.stop_server(cid).await;
+            }
+            start_server_container(&state, &mut server).await?;
+            "servers.power_restart"
+        }
+        PowerAction::Kill => {
+            if let Some(ref cid) = server.container_id {
+                state.runtime.kill_server(cid).await?;
+            }
+            server.status = "stopped".to_string();
+            sqlx::query("UPDATE servers SET status = 'stopped', updated_at = ? WHERE id = ?")
+                .bind(Utc::now().to_rfc3339())
+                .bind(&server.id)
+                .execute(&state.db)
+                .await?;
+            "servers.power_kill"
+        }
+    };
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        action_name,
+        Some("server"),
+        Some(&server.id),
+        Some(serde_json::json!({ "name": server.name })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "server": server })))
+}
+
+async fn send_server_command(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(payload): Json<CommandRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleWrite).await?;
+    let cmd = payload.command.trim();
+    if cmd.is_empty() || cmd.len() > 1024 {
+        return Err(AppError::BadRequest("Invalid console command.".to_string()));
+    }
+    let cid = server
+        .container_id
+        .as_deref()
+        .ok_or_else(|| AppError::BadRequest("Server container has not been created yet.".to_string()))?;
+
+    state.runtime.send_command(cid, cmd).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn server_console_ws(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> AppResult<axum::response::Response> {
+    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleRead).await?;
+    let perms = resolve_server_permissions(&state, &auth_user, &id).await?;
+    let can_write = perms.contains(&ServerPermission::ConsoleWrite);
+    Ok(ws.on_upgrade(move |socket| handle_console_ws(socket, state, server, can_write)))
+}
+
+async fn handle_console_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    mut server: ServerRow,
+    can_write: bool,
+) {
+    #[derive(Deserialize)]
+    struct WsIncoming {
+        #[serde(rename = "type")]
+        kind: String,
+        command: Option<String>,
+    }
+
+    let mut log_rx = match server.container_id.as_deref() {
+        Some(cid) => state.runtime.subscribe_logs(cid, 250).await.ok(),
+        None => None,
+    };
+
+    let mut ticker = tokio::time::interval(Duration::from_secs(2));
+    loop {
+        tokio::select! {
+            maybe_line = async {
+                match log_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending::<Option<String>>().await,
+                }
+            } => {
+                match maybe_line {
+                    Some(line) => {
+                        let msg = serde_json::json!({ "type": "log", "line": line }).to_string();
+                        if socket.send(Message::Text(msg.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => {
+                        log_rx = None;
+                    }
+                }
+            }
+            _ = ticker.tick() => {
+                if let Ok(latest) = sqlx::query_as::<_, ServerRow>(
+                    "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at FROM servers WHERE id = ?",
+                )
+                .bind(&server.id)
+                .fetch_optional(&state.db)
+                .await
+                    && let Some(row) = latest
+                {
+                    server = row;
+                }
+
+                if let Some(cid) = server.container_id.clone() {
+                    let prev_cid_running = server.status == "online";
+                    sync_server_runtime_status(&state, &mut server).await;
+                    if !prev_cid_running && server.status == "online" && log_rx.is_none() {
+                        log_rx = state.runtime.subscribe_logs(&cid, 250).await.ok();
+                    }
+                    let stats = if server.status == "online" {
+                        state.runtime.stats_snapshot(&cid).await.unwrap_or_default()
+                    } else {
+                        ContainerStatsSnapshot::default()
+                    };
+                    let payload = serde_json::json!({
+                        "type": "telemetry",
+                        "status": server.status,
+                        "oom_killed": server.last_oom_killed,
+                        "exit_code": server.last_exit_code,
+                        "stats": stats
+                    })
+                    .to_string();
+                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(parsed) = serde_json::from_str::<WsIncoming>(&text)
+                            && parsed.kind == "command"
+                            && can_write
+                            && let Some(cmd) = parsed.command.as_deref().map(str::trim)
+                            && !cmd.is_empty()
+                            && let Some(ref cid) = server.container_id
+                        {
+                            let _ = state.runtime.send_command(cid, cmd).await;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
 }
