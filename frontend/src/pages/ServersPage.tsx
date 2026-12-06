@@ -11,7 +11,10 @@ import {
   ApiError,
   formatBytes,
   hasGlobalPerm,
+  resolveBedrockAddress,
+  resolveJavaAddress,
   type HostTelemetry,
+  type PublicNetworkEndpoints,
   type ServerSummary,
   type UserProfile,
 } from '../lib/api';
@@ -20,6 +23,7 @@ type ServerFilter = 'all' | 'online' | 'sleeping' | 'stopped';
 
 interface ServersPageProps {
   currentUser: UserProfile;
+  networkEndpoints: PublicNetworkEndpoints | null;
   onHostUpdate: (host: HostTelemetry) => void;
   onServersUpdate: (servers: ServerSummary[]) => void;
   onOpenServer: (serverId: string) => void;
@@ -27,6 +31,7 @@ interface ServersPageProps {
 
 export function ServersPage({
   currentUser,
+  networkEndpoints,
   onHostUpdate,
   onServersUpdate,
   onOpenServer,
@@ -39,7 +44,6 @@ export function ServersPage({
   const [createOpen, setCreateOpen] = useState(false);
 
   const canCreate = hasGlobalPerm(currentUser, 'servers.create');
-  const displayHostIp = window.location.hostname || 'localhost';
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -90,6 +94,8 @@ export function ServersPage({
     }
   };
 
+  const diskUsedBytes = host ? Math.max(0, host.disk_total_bytes - host.disk_available_bytes) : 0;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -98,7 +104,7 @@ export function ServersPage({
             Minecraft Servers
           </h1>
           <p className="mt-1 text-[14px] text-[var(--text-muted)]">
-            Provision and control isolated Java Edition containers on this Docker host.
+            Create, configure, and monitor your Minecraft Java Edition worlds.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -116,33 +122,56 @@ export function ServersPage({
       </div>
 
       {host && (
-        <section aria-label="Host capacity summary" className="surface-card p-4 sm:p-5">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <p className="text-micro-label">Host CPU</p>
-              <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
-                {host.cpu_cores} cores ({host.cpu_usage_percent.toFixed(1)}%)
-              </p>
+        <section aria-label="Resource usage summary" className="surface-card p-4 sm:p-5">
+          {host.detailed ? (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <p className="text-micro-label">CPU Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {host.cpu_cores ?? 0} cores ({host.cpu_usage_percent.toFixed(1)}%)
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">RAM Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {formatBytes(host.memory_used_bytes)} / {formatBytes(host.memory_total_bytes)}
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">Storage Free</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {formatBytes(host.disk_available_bytes)} / {formatBytes(host.disk_total_bytes)}
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">Panel Memory</p>
+                <p className="text-metric-lg mt-1 text-[var(--accent-text)]">
+                  {formatBytes(host.panel_rss_bytes ?? 0)}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-micro-label">Host RAM Available</p>
-              <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
-                {formatBytes(host.memory_available_bytes)} / {formatBytes(host.memory_total_bytes)}
-              </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div>
+                <p className="text-micro-label">CPU Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {host.cpu_usage_percent.toFixed(1)}%
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">RAM Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {formatBytes(host.memory_used_bytes)} / {formatBytes(host.memory_total_bytes)}
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">Storage Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {formatBytes(diskUsedBytes)} / {formatBytes(host.disk_total_bytes)}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-micro-label">Storage Free</p>
-              <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
-                {formatBytes(host.disk_available_bytes)} / {formatBytes(host.disk_total_bytes)}
-              </p>
-            </div>
-            <div>
-              <p className="text-micro-label">Panel Memory</p>
-              <p className="text-metric-lg mt-1 text-[var(--accent-text)]">
-                {formatBytes(host.panel_rss_bytes)}
-              </p>
-            </div>
-          </div>
+          )}
         </section>
       )}
 
@@ -161,7 +190,7 @@ export function ServersPage({
       </div>
 
       {loading ? (
-        <LoadingSkeleton label="Loading Minecraft instances and host telemetry..." rows={3} />
+        <LoadingSkeleton label="Loading Minecraft servers and usage metrics..." rows={3} />
       ) : error ? (
         <ErrorState title="Could not load servers" message={error} onRetry={() => void loadData()} />
       ) : filtered.length === 0 ? (
@@ -169,8 +198,8 @@ export function ServersPage({
           title={servers.length === 0 ? 'No Minecraft servers yet' : 'No servers match this filter'}
           description={
             servers.length === 0
-              ? 'Provision your first Paper, Purpur, Fabric, Vanilla, or Velocity instance. ObsidianDeck automatically selects the right Java runtime and reserves OOM memory headroom.'
-              : 'Select "All" above to view all configured instances.'
+              ? 'Create your first Paper, Purpur, Fabric, Vanilla, or Velocity server. ObsidianDeck automatically picks the right Java runtime and reserves safe memory headroom.'
+              : 'Select "All" above to view all configured servers.'
           }
           action={
             servers.length === 0 && canCreate ? (
@@ -189,7 +218,11 @@ export function ServersPage({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {filtered.map((srv) => {
             const badge = badgeForStatus(srv.status);
-            const address = `${displayHostIp}:${srv.port}`;
+            const javaAddress = resolveJavaAddress(srv, networkEndpoints);
+            const bedrockAddress = srv.bedrock_enabled
+              ? resolveBedrockAddress(srv, networkEndpoints)
+              : null;
+
             return (
               <article key={srv.id} className="surface-card-interactive group flex flex-col justify-between p-5">
                 <div>
@@ -205,20 +238,26 @@ export function ServersPage({
                     <StatusBadge tone={badge.tone} label={badge.label} />
                   </div>
 
+                  {bedrockAddress && (
+                    <p className="font-mono-tabular mt-2.5 text-[11.5px] text-[var(--accent-text)]">
+                      Bedrock: {bedrockAddress}
+                    </p>
+                  )}
+
                   {srv.last_oom_killed && (
                     <div className="mt-3 flex items-center gap-2 rounded-[8px] bg-[var(--danger-tint)] px-3 py-1.5 text-[12px] font-medium text-[var(--danger-text)]">
                       <AlertTriangle size={13} aria-hidden="true" />
-                      <span>Last exit was caused by container OOM kill</span>
+                      <span>Last exit exceeded allocated memory</span>
                     </div>
                   )}
                 </div>
 
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ring-subtle)] pt-3.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
-                      {address}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="font-mono-tabular truncate text-[12px] text-[var(--text-muted)]">
+                      {javaAddress}
                     </span>
-                    <CopyButton value={address} label="Copy address" compact />
+                    <CopyButton value={javaAddress} label="Copy address" compact />
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -231,7 +270,7 @@ export function ServersPage({
                       onClick={() => onOpenServer(srv.id)}
                       className="group/btn"
                     >
-                      <span>Console</span>
+                      <span>Open</span>
                       <ArrowRight
                         size={14}
                         aria-hidden="true"

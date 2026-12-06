@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use crate::auth::rbac::{ActorSubject, GlobalPermission, Role};
 use crate::auth::session::{lookup_session_user_id, SESSION_COOKIE_NAME};
 use crate::error::AppError;
+use crate::settings::load_panel_settings;
 use crate::AppState;
 
 #[derive(Debug, Clone)]
@@ -65,9 +66,23 @@ impl FromRequestParts<AppState> for AuthUser {
             .map(|c| c.value().to_string())
             .ok_or_else(|| AppError::Unauthorized("Session cookie missing.".to_string()))?;
 
-        let (session_id, user_id) = lookup_session_user_id(&state.db, &raw_token)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized("Session expired or invalid.".to_string()))?;
+        let settings = load_panel_settings(&state.db, &state.config).await;
+        let passive = parts
+            .headers
+            .get("x-obsidiandeck-passive")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v == "1");
+
+        let (session_id, user_id) = lookup_session_user_id(
+            &state.db,
+            &raw_token,
+            settings.session_idle_timeout_minutes,
+            !passive,
+        )
+        .await?
+        .ok_or_else(|| {
+            AppError::Unauthorized("Session expired or timed out due to inactivity.".to_string())
+        })?;
 
         let row = sqlx::query_as::<_, UserAuthRow>(
             "SELECT id, username, email, role, global_permissions, totp_enabled, is_active
@@ -169,7 +184,7 @@ pub async fn security_headers(req: Request<Body>, next: Next) -> Response {
     headers.insert(
         axum::http::header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'",
         ),
     );
     if is_server_error {

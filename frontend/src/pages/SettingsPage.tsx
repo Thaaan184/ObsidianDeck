@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { Globe, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
 import { FormField } from '../components/ui/FormField';
 import { SegmentedTabs } from '../components/ui/SegmentedTabs';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { api, ApiError, type SessionEntry, type UserProfile } from '../lib/api';
+import {
+  api,
+  ApiError,
+  hasGlobalPerm,
+  type PublicNetworkEndpoints,
+  type SessionEntry,
+  type UserProfile,
+} from '../lib/api';
 import {
   applyThemePreference,
   getThemePreference,
@@ -16,13 +23,24 @@ import {
 interface SettingsPageProps {
   user: UserProfile;
   onUserUpdated: (next: UserProfile) => void;
+  onEndpointsUpdated: (next: PublicNetworkEndpoints) => void;
 }
 
-export function SettingsPage({ user, onUserUpdated }: SettingsPageProps) {
+export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: SettingsPageProps) {
   const [themePref, setThemePref] = useState<ThemePreference>(() => getThemePreference());
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
+
+  const canManageSettings = hasGlobalPerm(user, 'settings.manage');
+  const [publicPanelUrl, setPublicPanelUrl] = useState('');
+  const [publicJavaAddr, setPublicJavaAddr] = useState('');
+  const [publicBedrockAddr, setPublicBedrockAddr] = useState('');
+  const [idleMinutes, setIdleMinutes] = useState(30);
+  const [hasCfKey, setHasCfKey] = useState(false);
+  const [curseforgeKeyInput, setCurseforgeKeyInput] = useState('');
+  const [netMessage, setNetMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [netSaving, setNetSaving] = useState(false);
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -64,13 +82,63 @@ export function SettingsPage({ user, onUserUpdated }: SettingsPageProps) {
     }
   }, []);
 
+  const loadPanelSettings = useCallback(async () => {
+    if (!canManageSettings) return;
+    try {
+      const res = await api.panelSettings();
+      setPublicPanelUrl(res.settings.public_panel_url);
+      setPublicJavaAddr(res.settings.public_java_address);
+      setPublicBedrockAddr(res.settings.public_bedrock_address);
+      setIdleMinutes(res.settings.session_idle_timeout_minutes);
+      setHasCfKey(res.settings.has_curseforge_api_key);
+    } catch {
+      // Handled gracefully
+    }
+  }, [canManageSettings]);
+
   useEffect(() => {
     void loadSessions();
-  }, [loadSessions]);
+    void loadPanelSettings();
+  }, [loadPanelSettings, loadSessions]);
 
   const handleThemeChange = (next: ThemePreference) => {
     setThemePref(next);
     applyThemePreference(next);
+  };
+
+  const handleSaveNetworkSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setNetMessage(null);
+    setNetSaving(true);
+    try {
+      const payload: {
+        public_panel_url: string;
+        public_java_address: string;
+        public_bedrock_address: string;
+        session_idle_timeout_minutes: number;
+        curseforge_api_key?: string;
+      } = {
+        public_panel_url: publicPanelUrl.trim(),
+        public_java_address: publicJavaAddr.trim(),
+        public_bedrock_address: publicBedrockAddr.trim(),
+        session_idle_timeout_minutes: idleMinutes,
+      };
+      if (curseforgeKeyInput.trim().length > 0) {
+        payload.curseforge_api_key = curseforgeKeyInput.trim();
+      }
+      const res = await api.updatePanelSettings(payload);
+      setHasCfKey(res.settings.has_curseforge_api_key);
+      setCurseforgeKeyInput('');
+      onEndpointsUpdated(res.endpoints);
+      setNetMessage({ tone: 'ok', text: 'Network endpoints & session timeout saved.' });
+    } catch (err) {
+      setNetMessage({
+        tone: 'err',
+        text: err instanceof ApiError ? err.message : 'Unable to update settings.',
+      });
+    } finally {
+      setNetSaving(false);
+    }
   };
 
   const handlePasswordChange = async (e: FormEvent) => {
@@ -188,6 +256,100 @@ export function SettingsPage({ user, onUserUpdated }: SettingsPageProps) {
           />
         </div>
       </section>
+
+      {canManageSettings && (
+        <section className="surface-card p-5 sm:p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Globe size={16} className="text-[var(--accent-text)]" aria-hidden="true" />
+                <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                  Network Tunnels, Idle Timeout & CurseForge
+                </h2>
+              </div>
+              <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+                Set the public domain/tunnel addresses displayed for players, automatic inactivity lock timeout, and optional CurseForge API key.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveNetworkSettings} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FormField
+              label="Public Panel URL"
+              placeholder="https://panel.rawr.my.id"
+              className="font-mono-tabular"
+              value={publicPanelUrl}
+              onChange={(e) => setPublicPanelUrl(e.target.value)}
+            />
+            <FormField
+              label="Session Inactivity Timeout (minutes)"
+              type="number"
+              min={5}
+              max={1440}
+              required
+              className="font-mono-tabular"
+              value={idleMinutes}
+              onChange={(e) => setIdleMinutes(Number.parseInt(e.target.value || '30', 10))}
+            />
+            <FormField
+              label="Default Java Address (port 25565)"
+              placeholder="mcgraw-fastest.tun.ply.gg"
+              className="font-mono-tabular"
+              value={publicJavaAddr}
+              onChange={(e) => setPublicJavaAddr(e.target.value)}
+            />
+            <FormField
+              label="Default Bedrock Address (UDP 19132)"
+              placeholder="bedrock.rawr.my.id:46406"
+              className="font-mono-tabular"
+              value={publicBedrockAddr}
+              onChange={(e) => setPublicBedrockAddr(e.target.value)}
+            />
+
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between gap-2 pb-1.5">
+                <label htmlFor="cf-api-key" className="text-[13px] font-[550] text-[var(--text-primary)]">
+                  CurseForge API Key (optional)
+                </label>
+                <StatusBadge
+                  tone={hasCfKey ? 'ok' : 'neutral'}
+                  label={hasCfKey ? 'Configured' : 'Not set'}
+                />
+              </div>
+              <input
+                id="cf-api-key"
+                type="password"
+                autoComplete="off"
+                placeholder={hasCfKey ? 'Leave blank to keep existing API key' : 'Paste x-api-key from console.curseforge.com'}
+                value={curseforgeKeyInput}
+                onChange={(e) => setCurseforgeKeyInput(e.target.value)}
+                className="font-mono-tabular min-h-[44px] sm:min-h-[38px] w-full rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            {netMessage && (
+              <div className="sm:col-span-2">
+                <p
+                  role="status"
+                  className={`rounded-[8px] px-3 py-2 text-[13px] font-medium ${
+                    netMessage.tone === 'ok'
+                      ? 'bg-[var(--accent-tint)] text-[var(--accent-text)]'
+                      : 'bg-[var(--danger-tint)] text-[var(--danger-text)]'
+                  }`}
+                >
+                  {netMessage.text}
+                </p>
+              </div>
+            )}
+
+            <div className="sm:col-span-2 flex justify-end">
+              <Button type="submit" variant="primary" loading={netSaving}>
+                Save network & security settings
+              </Button>
+            </div>
+          </form>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Password Change */}

@@ -33,6 +33,7 @@ pub struct ServerContainerSpec {
     pub image: String,
     pub host_data_dir: String,
     pub host_port: u16,
+    pub bedrock_port: Option<u16>,
     pub container_memory_mb: i64,
     pub cmd: Vec<String>,
 }

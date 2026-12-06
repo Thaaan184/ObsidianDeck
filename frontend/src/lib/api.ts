@@ -22,9 +22,9 @@ export type ServerPermission =
 
 export const ALL_GLOBAL_PERMISSIONS: { id: GlobalPermission; label: string; description: string }[] = [
   { id: 'users.manage', label: 'Manage Users', description: 'Create, edit, disable, and delete Sub-User accounts' },
-  { id: 'servers.create', label: 'Create Servers', description: 'Provision new Minecraft Docker containers' },
-  { id: 'servers.delete', label: 'Delete Servers', description: 'Destroy containers and server data' },
-  { id: 'settings.manage', label: 'Panel Settings', description: 'Configure global panel defaults and integrations' },
+  { id: 'servers.create', label: 'Create Servers', description: 'Provision new Minecraft servers' },
+  { id: 'servers.delete', label: 'Delete Servers', description: 'Remove servers and stored world data' },
+  { id: 'settings.manage', label: 'Panel Settings', description: 'Configure network addresses, session timeout, and integrations' },
   { id: 'audit.view', label: 'View Audit Logs', description: 'Inspect administrative and authentication history' },
 ];
 
@@ -40,6 +40,8 @@ export type ServerSoftware =
   | 'forge';
 
 export type JvmPreset = 'aikar' | 'zgc' | 'minimal';
+
+export type ContentSource = 'modrinth' | 'hangar' | 'spiget' | 'curseforge' | 'modpacks';
 
 export interface UserProfile {
   id: string;
@@ -80,19 +82,31 @@ export interface DockerHealthInfo {
 }
 
 export interface HostTelemetry {
-  hostname: string;
-  os_name: string;
-  cpu_brand: string;
-  cpu_cores: number;
+  detailed: boolean;
   cpu_usage_percent: number;
   memory_total_bytes: number;
   memory_used_bytes: number;
   memory_available_bytes: number;
   disk_total_bytes: number;
   disk_available_bytes: number;
-  panel_rss_bytes: number;
-  host_uptime_seconds: number;
-  docker: DockerHealthInfo;
+  hostname?: string;
+  os_name?: string;
+  cpu_brand?: string;
+  cpu_cores?: number;
+  panel_rss_bytes?: number;
+  host_uptime_seconds?: number;
+  docker?: DockerHealthInfo;
+}
+
+export interface PublicNetworkEndpoints {
+  public_panel_url: string;
+  public_java_address: string;
+  public_bedrock_address: string;
+  session_idle_timeout_minutes: number;
+}
+
+export interface PanelSettingsView extends PublicNetworkEndpoints {
+  has_curseforge_api_key: boolean;
 }
 
 export interface ServerSummary {
@@ -117,6 +131,10 @@ export interface ServerSummary {
   last_oom_killed: boolean;
   last_error: string | null;
   created_at: string;
+  public_address: string | null;
+  bedrock_enabled: boolean;
+  bedrock_port: number;
+  bedrock_public_address: string | null;
 }
 
 export interface ContainerRuntimeState {
@@ -146,6 +164,44 @@ export interface ServerDetailResponse {
 export interface SoftwareCatalog {
   software: ServerSoftware;
   versions: { version: string; recommended_java: number; stable: boolean }[];
+  note: string | null;
+}
+
+export interface InstalledContentItem {
+  file_name: string;
+  name: string;
+  source: string;
+  project_id: string | null;
+  version_id: string | null;
+  content_type: string;
+  enabled: boolean;
+  size_bytes: number;
+  installed_at: string | null;
+}
+
+export interface ContentSearchResult {
+  source: string;
+  project_id: string;
+  slug: string;
+  name: string;
+  description: string;
+  author: string;
+  downloads: number;
+  icon_url: string | null;
+  external_url: string | null;
+  project_type: string;
+}
+
+export interface ContentSearchResponse {
+  configured: boolean;
+  results: ContentSearchResult[];
+  message: string | null;
+}
+
+export interface InstallContentReport {
+  installed: InstalledContentItem[];
+  dependencies_installed: InstalledContentItem[];
+  skipped_client_only: number;
   note: string | null;
 }
 
@@ -181,34 +237,67 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  if (init.method && init.method !== 'GET' && init.method !== 'HEAD') {
+let unauthorizedHandler: ((reason?: string) => void) | null = null;
+
+export function setUnauthorizedHandler(handler: ((reason?: string) => void) | null) {
+  unauthorizedHandler = handler;
+}
+
+interface RequestOptions extends RequestInit {
+  passive?: boolean;
+}
+
+async function request<T>(path: string, init: RequestOptions = {}): Promise<T> {
+  const { passive, ...fetchInit } = init;
+  const headers = new Headers(fetchInit.headers);
+  if (passive) {
+    headers.set('X-ObsidianDeck-Passive', '1');
+  }
+  if (fetchInit.method && fetchInit.method !== 'GET' && fetchInit.method !== 'HEAD') {
     headers.set('X-Requested-With', 'ObsidianDeck');
-    if (init.body && !headers.has('Content-Type')) {
+    if (fetchInit.body && !(fetchInit.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
   }
 
   const res = await fetch(`/api/v1${path}`, {
-    ...init,
+    ...fetchInit,
     headers,
     credentials: 'include',
   });
 
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = {};
+    }
+  }
 
   if (!res.ok) {
-    const errObj = data?.error;
-    throw new ApiError(
-      res.status,
-      errObj?.code ?? 'request_failed',
-      errObj?.message ?? `Request failed (${res.status})`,
-    );
+    const errObj = data?.error as { code?: string; message?: string } | undefined;
+    const msg = errObj?.message ?? `Request failed (${res.status})`;
+    if (
+      res.status === 401 &&
+      path !== '/auth/login' &&
+      path !== '/auth/2fa/verify' &&
+      path !== '/auth/me' &&
+      unauthorizedHandler
+    ) {
+      unauthorizedHandler(msg);
+    }
+    throw new ApiError(res.status, errObj?.code ?? 'request_failed', msg);
   }
 
   return data as T;
+}
+
+async function uploadMultipart<T>(path: string, file: File): Promise<T> {
+  const form = new FormData();
+  form.append('file', file);
+  return request<T>(path, { method: 'POST', body: form });
 }
 
 export const api = {
@@ -283,7 +372,8 @@ export const api = {
     ),
   serverCatalog: (software: ServerSoftware) =>
     request<{ catalog: SoftwareCatalog }>(`/servers/catalog/${software}`),
-  listServers: () => request<{ servers: ServerSummary[] }>('/servers'),
+  listServers: (passive = false) =>
+    request<{ servers: ServerSummary[] }>('/servers', { passive }),
   createServer: (payload: {
     name: string;
     software: ServerSoftware;
@@ -293,6 +383,7 @@ export const api = {
     jvm_preset: JvmPreset;
     custom_jvm_args?: string;
     java_version?: number;
+    public_address?: string;
     eula_accepted: boolean;
     start_after_create: boolean;
   }) =>
@@ -300,7 +391,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getServer: (id: string) => request<ServerDetailResponse>(`/servers/${id}`),
+  getServer: (id: string, passive = false) =>
+    request<ServerDetailResponse>(`/servers/${id}`, { passive }),
+  updateServerNetwork: (
+    id: string,
+    payload: {
+      public_address?: string;
+      bedrock_enabled: boolean;
+      bedrock_port: number;
+      bedrock_public_address?: string;
+    },
+  ) =>
+    request<{ server: ServerSummary }>(`/servers/${id}/network`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   deleteServer: (id: string, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/servers/${id}?delete_files=${deleteFiles ? 'true' : 'false'}`, {
       method: 'DELETE',
@@ -315,9 +420,80 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ command }),
     }),
-  hostTelemetry: () => request<{ host: HostTelemetry }>('/system/host'),
+  listContent: (serverId: string) =>
+    request<{ directory: string; content_type: string; items: InstalledContentItem[] }>(
+      `/servers/${serverId}/content`,
+    ),
+  searchContent: (serverId: string, source: ContentSource, query: string, offset = 0) =>
+    request<ContentSearchResponse>(
+      `/servers/${serverId}/content/search?source=${encodeURIComponent(source)}&q=${encodeURIComponent(query)}&offset=${offset}`,
+    ),
+  installContent: (
+    serverId: string,
+    payload: { source: ContentSource; project_id: string; name?: string },
+  ) =>
+    request<InstallContentReport>(`/servers/${serverId}/content/install`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  toggleContent: (serverId: string, fileName: string) =>
+    request<{ file_name: string; enabled: boolean }>(`/servers/${serverId}/content/toggle`, {
+      method: 'POST',
+      body: JSON.stringify({ file_name: fileName }),
+    }),
+  deleteContent: (serverId: string, fileName: string) =>
+    request<{ ok: boolean }>(
+      `/servers/${serverId}/content/${encodeURIComponent(fileName)}`,
+      { method: 'DELETE' },
+    ),
+  installGeyser: (serverId: string) =>
+    request<{ report: InstallContentReport; bedrock_enabled: boolean; bedrock_port: number }>(
+      `/servers/${serverId}/content/geyser`,
+      { method: 'POST' },
+    ),
+  uploadContentJar: (serverId: string, file: File) =>
+    uploadMultipart<{ item: InstalledContentItem }>(`/servers/${serverId}/content/upload`, file),
+  uploadMrpack: (serverId: string, file: File) =>
+    uploadMultipart<InstallContentReport>(`/servers/${serverId}/content/mrpack`, file),
+  hostTelemetry: (passive = false) =>
+    request<{ host: HostTelemetry }>('/system/host', { passive }),
   auditLogs: (limit = 50) => request<{ logs: AuditLogEntry[] }>(`/system/audit?limit=${limit}`),
+  publicEndpoints: () => request<{ endpoints: PublicNetworkEndpoints }>('/system/endpoints', { passive: true }),
+  panelSettings: () => request<{ settings: PanelSettingsView }>('/system/settings'),
+  updatePanelSettings: (payload: {
+    public_panel_url: string;
+    public_java_address: string;
+    public_bedrock_address: string;
+    session_idle_timeout_minutes: number;
+    curseforge_api_key?: string;
+  }) =>
+    request<{ settings: PanelSettingsView; endpoints: PublicNetworkEndpoints }>('/system/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 };
+
+export function resolveJavaAddress(
+  server: Pick<ServerSummary, 'port' | 'public_address'>,
+  endpoints?: PublicNetworkEndpoints | null,
+): string {
+  const custom = server.public_address?.trim();
+  if (custom) return custom;
+  const globalJava = endpoints?.public_java_address?.trim();
+  if (globalJava && server.port === 25565) return globalJava;
+  return `${window.location.hostname || 'localhost'}:${server.port}`;
+}
+
+export function resolveBedrockAddress(
+  server: Pick<ServerSummary, 'bedrock_port' | 'bedrock_public_address'>,
+  endpoints?: PublicNetworkEndpoints | null,
+): string {
+  const custom = server.bedrock_public_address?.trim();
+  if (custom) return custom;
+  const globalBedrock = endpoints?.public_bedrock_address?.trim();
+  if (globalBedrock && server.bedrock_port === 19132) return globalBedrock;
+  return `${window.location.hostname || 'localhost'}:${server.bedrock_port}`;
+}
 
 export function serverWsUrl(serverId: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';

@@ -129,7 +129,7 @@ export function CreateServerDialog({
       open={open}
       onClose={onClose}
       title="Provision Minecraft server"
-      description="Downloads the verified JAR, configures Java & OOM headroom, and prepares isolated Docker storage."
+      description="Downloads the verified server build, configures Java & memory limits, and sets up isolated storage."
       maxWidthClass="wide"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -289,7 +289,7 @@ export function CreateServerDialog({
               className="h-4 w-4 accent-[var(--accent)]"
             />
             <span className="text-[var(--text-muted)]">
-              Pull Docker image and start server immediately after provisioning
+              Start server immediately after provisioning
             </span>
           </label>
         </div>

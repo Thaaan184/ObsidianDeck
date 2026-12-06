@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 argon2 = "0.5"
 async-trait = "0.1"
-axum = { version = "0.8", features = ["macros", "ws"] }
+axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
 base32 = "0.5"
 bollard = "0.18"
 chrono = { version = "0.4", features = ["serde"] }
@@ -31,6 +31,7 @@ tower-http = { version = "0.6", features = ["compression-gzip", "limit", "set-he
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.11", features = ["serde", "v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

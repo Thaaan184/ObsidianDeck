@@ -10,9 +10,11 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import { ServerContentHub } from '../components/ServerContentHub';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
 import { Dialog } from '../components/ui/Dialog';
+import { FormField } from '../components/ui/FormField';
 import { SegmentedTabs } from '../components/ui/SegmentedTabs';
 import { ErrorState, LoadingSkeleton } from '../components/ui/StateViews';
 import { StatusBadge, type BadgeTone } from '../components/ui/StatusBadge';
@@ -22,8 +24,11 @@ import {
   ApiError,
   formatBytes,
   hasGlobalPerm,
+  resolveBedrockAddress,
+  resolveJavaAddress,
   serverWsUrl,
   type ContainerStatsSnapshot,
+  type PublicNetworkEndpoints,
   type ServerPermission,
   type ServerSummary,
   type UserProfile,
@@ -32,11 +37,13 @@ import {
 interface ServerDetailPageProps {
   serverId: string;
   currentUser: UserProfile;
+  networkEndpoints: PublicNetworkEndpoints | null;
   onBack: () => void;
   onTitleChange: (name: string | null) => void;
   onDeleted: () => void;
 }
 
+type WorkspaceTab = 'console' | 'content' | 'network';
 type LogFilter = 'all' | 'warn' | 'error';
 
 const MAX_LOG_LINES = 2000;
@@ -44,6 +51,7 @@ const MAX_LOG_LINES = 2000;
 export function ServerDetailPage({
   serverId,
   currentUser,
+  networkEndpoints,
   onBack,
   onTitleChange,
   onDeleted,
@@ -59,6 +67,7 @@ export function ServerDetailPage({
   const [perms, setPerms] = useState<ServerPermission[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('console');
 
   const [powerBusy, setPowerBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -66,6 +75,13 @@ export function ServerDetailPage({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
+
+  const [netJavaAddr, setNetJavaAddr] = useState('');
+  const [netBedrockEnabled, setNetBedrockEnabled] = useState(false);
+  const [netBedrockPort, setNetBedrockPort] = useState(19132);
+  const [netBedrockAddr, setNetBedrockAddr] = useState('');
+  const [netSaving, setNetSaving] = useState(false);
+  const [netStatusMsg, setNetStatusMsg] = useState<string | null>(null);
 
   const [wsConnected, setWsConnected] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
@@ -79,24 +95,35 @@ export function ServerDetailPage({
   const logContainerRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
-  const loadDetail = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getServer(serverId);
-      setServer(res.server);
-      setStats(res.stats);
-      setPerms(res.permissions);
-      onTitleChange(res.server.name);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load server workspace.');
-    } finally {
-      setLoading(false);
-    }
-  }, [onTitleChange, serverId]);
+  const loadDetail = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await api.getServer(serverId, silent);
+        setServer(res.server);
+        setStats(res.stats);
+        setPerms(res.permissions);
+        setNetJavaAddr(res.server.public_address ?? '');
+        setNetBedrockEnabled(res.server.bedrock_enabled);
+        setNetBedrockPort(res.server.bedrock_port);
+        setNetBedrockAddr(res.server.bedrock_public_address ?? '');
+        onTitleChange(res.server.name);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : 'Unable to load server workspace.');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [onTitleChange, serverId],
+  );
 
   useEffect(() => {
-    void loadDetail();
+    void loadDetail(false);
     return () => onTitleChange(null);
   }, [loadDetail, onTitleChange]);
 
@@ -162,7 +189,7 @@ export function ServerDetailPage({
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [autoScroll, lines]);
+  }, [autoScroll, lines, workspaceTab]);
 
   const handleLogScroll = () => {
     const el = logContainerRef.current;
@@ -185,7 +212,10 @@ export function ServerDetailPage({
 
   const canPower = perms.includes('power.control');
   const canWriteConsole = perms.includes('console.write');
+  const canManageMods = perms.includes('mods.manage');
+  const canEditNetwork = perms.includes('config.edit') || perms.includes('startup.edit');
   const canDelete = hasGlobalPerm(currentUser, 'servers.delete');
+  const isOwner = currentUser.role === 'owner';
 
   const triggerPower = async (action: 'start' | 'stop' | 'restart' | 'kill') => {
     setActionError(null);
@@ -237,6 +267,27 @@ export function ServerDetailPage({
     }
   };
 
+  const handleSaveNetwork = async (e: FormEvent) => {
+    e.preventDefault();
+    setNetSaving(true);
+    setNetStatusMsg(null);
+    setActionError(null);
+    try {
+      const res = await api.updateServerNetwork(serverId, {
+        public_address: netJavaAddr.trim(),
+        bedrock_enabled: netBedrockEnabled,
+        bedrock_port: netBedrockPort,
+        bedrock_public_address: netBedrockAddr.trim(),
+      });
+      setServer(res.server);
+      setNetStatusMsg('Network settings updated. Restart the server if Bedrock UDP port changed.');
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : 'Failed to update network settings.');
+    } finally {
+      setNetSaving(false);
+    }
+  };
+
   if (loading) {
     return <LoadingSkeleton label="Connecting to server workspace..." rows={5} />;
   }
@@ -246,13 +297,14 @@ export function ServerDetailPage({
       <ErrorState
         title="Unable to load server"
         message={error ?? 'Server not found.'}
-        onRetry={() => void loadDetail()}
+        onRetry={() => void loadDetail(false)}
       />
     );
   }
 
   const isRunning = server.status === 'online' || server.status === 'starting';
-  const hostAddress = `${window.location.hostname || 'localhost'}:${server.port}`;
+  const javaAddress = resolveJavaAddress(server, networkEndpoints);
+  const bedrockAddress = resolveBedrockAddress(server, networkEndpoints);
   const badge: { tone: BadgeTone; label: string } =
     server.status === 'online'
       ? { tone: 'ok', label: 'Online' }
@@ -285,13 +337,26 @@ export function ServerDetailPage({
             <StatusBadge tone={badge.tone} label={badge.label} />
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-2.5 text-[12.5px] text-[var(--text-muted)]">
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px] text-[var(--text-muted)]">
             <span className="font-mono-tabular">
               {server.software} {server.mc_version} · Java {server.java_version} · {server.jvm_preset.toUpperCase()}
             </span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular text-[var(--text-primary)]">{hostAddress}</span>
-            <CopyButton value={hostAddress} label="Copy IP" compact />
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[11.5px]">Java:</span>
+              <span className="font-mono-tabular text-[var(--text-primary)]">{javaAddress}</span>
+              <CopyButton value={javaAddress} label="Copy Java IP" compact />
+            </span>
+            {server.bedrock_enabled && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="text-[11.5px]">Bedrock:</span>
+                  <span className="font-mono-tabular text-[var(--accent-text)]">{bedrockAddress}</span>
+                  <CopyButton value={bedrockAddress} label="Copy Bedrock IP" compact />
+                </span>
+              </>
+            )}
           </div>
         </div>
 
@@ -351,206 +416,314 @@ export function ServerDetailPage({
         <div role="alert" className="flex items-start gap-3 rounded-[10px] bg-[var(--danger-tint)] p-4 text-[13px] text-[var(--danger-text)]">
           <AlertTriangle size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
           <div>
-            <p className="font-semibold">Container terminated by Linux Out-Of-Memory (OOM) killer</p>
+            <p className="font-semibold">Server stopped because memory exceeded {server.container_memory_mb} MB</p>
             <p className="mt-0.5 opacity-90">
-              JVM heap ({server.memory_mb} MB) plus native overhead exceeded the {server.container_memory_mb} MB cgroup cap. Allocate more memory or reduce heavy plugins/mods before restarting.
+              JVM heap ({server.memory_mb} MB) plus overhead hit the memory limit. Reduce heavy mods/plugins or increase RAM before restarting.
             </p>
           </div>
         </div>
       )}
 
-      {/* Real-time Container Telemetry Strip */}
-      <section aria-label="Container telemetry" className="surface-card p-4 sm:p-5">
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-          <div>
-            <p className="text-micro-label">Container CPU</p>
-            <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
-              {isRunning ? `${stats.cpu_percent.toFixed(1)}%` : '0.0%'}
-            </p>
-          </div>
-          <div>
-            <p className="text-micro-label">Container Memory</p>
-            <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
-              {isRunning ? formatBytes(stats.memory_usage_bytes) : '0 B'} / {server.container_memory_mb} MB
-            </p>
-          </div>
-          <div>
-            <p className="text-micro-label">JVM Heap (-Xmx)</p>
-            <p className="text-metric-lg mt-1 text-[var(--accent-text)]">{server.memory_mb} MB</p>
-          </div>
-          <div>
-            <p className="text-micro-label">Network RX / TX</p>
-            <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
-              {formatBytes(stats.net_rx_bytes)} / {formatBytes(stats.net_tx_bytes)}
-            </p>
-          </div>
-        </div>
-      </section>
+      {/* Workspace Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedTabs
+          ariaLabel="Server workspace sections"
+          value={workspaceTab}
+          onChange={setWorkspaceTab}
+          items={[
+            { id: 'console', label: 'Console' },
+            { id: 'content', label: 'Mods & Plugins' },
+            { id: 'network', label: 'Network' },
+          ]}
+        />
+      </div>
 
-      {/* Live ANSI Console */}
-      <section aria-label="Live server console" className="surface-card overflow-hidden">
-        <div className="flex flex-col gap-3 border-b border-[var(--ring-subtle)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-3">
-            <StatusBadge
-              tone={wsConnected ? 'ok' : 'warn'}
-              label={wsConnected ? 'Live stream' : 'Reconnecting'}
-            />
-            <SegmentedTabs
-              ariaLabel="Filter console log level"
-              value={logFilter}
-              onChange={setLogFilter}
-              items={[
-                { id: 'all', label: 'All' },
-                { id: 'warn', label: 'Warn' },
-                { id: 'error', label: 'Error' },
-              ]}
-            />
-          </div>
+      {workspaceTab === 'console' ? (
+        <div className="space-y-6">
+          {/* Real-time Telemetry Strip */}
+          <section aria-label="Server telemetry" className="surface-card p-4 sm:p-5">
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div>
+                <p className="text-micro-label">CPU Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {isRunning ? `${stats.cpu_percent.toFixed(1)}%` : '0.0%'}
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">RAM Usage</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {isRunning ? formatBytes(stats.memory_usage_bytes) : '0 B'} / {server.container_memory_mb} MB
+                </p>
+              </div>
+              <div>
+                <p className="text-micro-label">Allocated Heap</p>
+                <p className="text-metric-lg mt-1 text-[var(--accent-text)]">{server.memory_mb} MB</p>
+              </div>
+              <div>
+                <p className="text-micro-label">Network RX / TX</p>
+                <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
+                  {formatBytes(stats.net_rx_bytes)} / {formatBytes(stats.net_tx_bytes)}
+                </p>
+              </div>
+            </div>
+          </section>
 
-          <div className="flex items-center gap-2">
-            <label htmlFor="console-log-filter" className="sr-only">
-              Search console logs
-            </label>
-            <input
-              id="console-log-filter"
-              type="search"
-              placeholder="Filter logs..."
-              value={logQuery}
-              onChange={(e) => setLogQuery(e.target.value)}
-              className="min-h-[44px] sm:min-h-[32px] w-full sm:w-[190px] rounded-[8px] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
-            />
-            <Button variant="ghost" size="sm" onClick={() => setLines([])}>
-              Clear
-            </Button>
-          </div>
-        </div>
+          {/* Live ANSI Console */}
+          <section aria-label="Live server console" className="surface-card overflow-hidden">
+            <div className="flex flex-col gap-3 border-b border-[var(--ring-subtle)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-3">
+                <StatusBadge
+                  tone={wsConnected ? 'ok' : 'warn'}
+                  label={wsConnected ? 'Live stream' : 'Reconnecting'}
+                />
+                <SegmentedTabs
+                  ariaLabel="Filter console log level"
+                  value={logFilter}
+                  onChange={setLogFilter}
+                  items={[
+                    { id: 'all', label: 'All' },
+                    { id: 'warn', label: 'Warn' },
+                    { id: 'error', label: 'Error' },
+                  ]}
+                />
+              </div>
 
-        <div className="relative">
-          <div
-            ref={logContainerRef}
-            onScroll={handleLogScroll}
-            className="h-[420px] overflow-y-auto bg-[var(--bg-console)] px-4 py-3 font-mono-tabular text-[12.5px] leading-[1.6] text-zinc-200"
-          >
-            {filteredLines.length === 0 ? (
-              <p className="py-6 text-zinc-500">
-                {isRunning
-                  ? 'Waiting for server stdout/stderr output...'
-                  : 'Server is stopped. Press Start to boot the container and stream logs.'}
-              </p>
-            ) : (
-              filteredLines.map((line, idx) => (
-                <div key={idx} className="whitespace-pre-wrap break-words">
-                  {parseAnsiLine(line).map((seg, segIdx) => (
-                    <span key={segIdx} className={seg.className}>
-                      {seg.text}
-                    </span>
-                  ))}
-                </div>
-              ))
-            )}
-          </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="console-log-filter" className="sr-only">
+                  Search console logs
+                </label>
+                <input
+                  id="console-log-filter"
+                  type="search"
+                  placeholder="Filter logs..."
+                  value={logQuery}
+                  onChange={(e) => setLogQuery(e.target.value)}
+                  className="min-h-[44px] sm:min-h-[32px] w-full sm:w-[190px] rounded-[8px] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+                />
+                <Button variant="ghost" size="sm" onClick={() => setLines([])}>
+                  Clear
+                </Button>
+              </div>
+            </div>
 
-          {!autoScroll && (
-            <button
-              type="button"
-              onClick={() => {
-                setAutoScroll(true);
-                if (logContainerRef.current) {
-                  logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-                }
-              }}
-              className="absolute right-4 bottom-4 inline-flex min-h-[32px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 text-[12px] font-semibold text-[var(--accent-ink)] shadow-lg"
+            <div className="relative">
+              <div
+                ref={logContainerRef}
+                onScroll={handleLogScroll}
+                className="h-[420px] overflow-y-auto bg-[var(--bg-console)] px-4 py-3 font-mono-tabular text-[12.5px] leading-[1.6] text-zinc-200"
+              >
+                {filteredLines.length === 0 ? (
+                  <p className="py-6 text-zinc-500">
+                    {isRunning
+                      ? 'Waiting for server stdout/stderr output...'
+                      : 'Server is stopped. Press Start to boot the server and stream logs.'}
+                  </p>
+                ) : (
+                  filteredLines.map((line, idx) => (
+                    <div key={idx} className="whitespace-pre-wrap break-words">
+                      {parseAnsiLine(line).map((seg, segIdx) => (
+                        <span key={segIdx} className={seg.className}>
+                          {seg.text}
+                        </span>
+                      ))}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {!autoScroll && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoScroll(true);
+                    if (logContainerRef.current) {
+                      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+                    }
+                  }}
+                  className="absolute right-4 bottom-4 inline-flex min-h-[32px] items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 text-[12px] font-semibold text-[var(--accent-ink)] shadow-lg"
+                >
+                  <ArrowDown size={13} aria-hidden="true" />
+                  <span>Jump to latest</span>
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={handleSendCommand}
+              className="flex items-center gap-2 border-t border-[var(--ring-subtle)] bg-[var(--bg-surface)] px-3 py-2.5"
             >
-              <ArrowDown size={13} aria-hidden="true" />
-              <span>Jump to latest</span>
-            </button>
+              <label htmlFor="console-cmd-input" className="sr-only">
+                Server command
+              </label>
+              <span aria-hidden="true" className="font-mono-tabular pl-1 text-[13px] font-bold text-[var(--accent-text)]">
+                &gt;
+              </span>
+              <input
+                id="console-cmd-input"
+                type="text"
+                disabled={!isRunning || !canWriteConsole}
+                placeholder={
+                  !canWriteConsole
+                    ? 'Console command input disabled by permissions'
+                    : isRunning
+                      ? 'Type a Minecraft command (e.g. list, help, stop)...'
+                      : 'Start the server to send commands'
+                }
+                value={commandInput}
+                onChange={(e) => setCommandInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowUp' && history.length > 0) {
+                    e.preventDefault();
+                    const nextIdx = Math.min(historyIdx + 1, history.length - 1);
+                    setHistoryIdx(nextIdx);
+                    setCommandInput(history[nextIdx]);
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    if (historyIdx <= 0) {
+                      setHistoryIdx(-1);
+                      setCommandInput('');
+                    } else {
+                      const nextIdx = historyIdx - 1;
+                      setHistoryIdx(nextIdx);
+                      setCommandInput(history[nextIdx]);
+                    }
+                  }
+                }}
+                className="font-mono-tabular min-h-[44px] sm:min-h-[36px] flex-1 bg-transparent px-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={!isRunning || !canWriteConsole || !commandInput.trim()}
+              >
+                <Send size={13} aria-hidden="true" />
+                <span>Send</span>
+              </Button>
+            </form>
+          </section>
+
+          {/* Owner-only Runtime Details & Deletion */}
+          {(isOwner || canDelete) && (
+            <section className="surface-card flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+              {isOwner ? (
+                <div className="space-y-1 text-[12.5px] text-[var(--text-muted)]">
+                  <p>
+                    Runtime Image:{' '}
+                    <code className="font-mono-tabular text-[var(--text-primary)]">{server.docker_image}</code>
+                  </p>
+                  <p>
+                    Container ID:{' '}
+                    <code className="font-mono-tabular text-[var(--text-primary)]">
+                      {server.container_id ? server.container_id.slice(0, 12) : 'Not created yet'}
+                    </code>
+                  </p>
+                </div>
+              ) : (
+                <div className="text-[12.5px] text-[var(--text-muted)]">
+                  Server version: <span className="font-mono-tabular text-[var(--text-primary)]">{server.software} {server.mc_version}</span>
+                </div>
+              )}
+
+              {canDelete && (
+                <Button variant="danger" size="sm" onClick={() => setDeleteConfirmOpen(true)}>
+                  <Trash2 size={14} aria-hidden="true" />
+                  <span>Delete server</span>
+                </Button>
+              )}
+            </section>
           )}
         </div>
-
-        <form
-          onSubmit={handleSendCommand}
-          className="flex items-center gap-2 border-t border-[var(--ring-subtle)] bg-[var(--bg-surface)] px-3 py-2.5"
-        >
-          <label htmlFor="console-cmd-input" className="sr-only">
-            Server command
-          </label>
-          <span aria-hidden="true" className="font-mono-tabular pl-1 text-[13px] font-bold text-[var(--accent-text)]">
-            &gt;
-          </span>
-          <input
-            id="console-cmd-input"
-            type="text"
-            disabled={!isRunning || !canWriteConsole}
-            placeholder={
-              !canWriteConsole
-                ? 'Console command input disabled by permissions'
-                : isRunning
-                  ? 'Type a Minecraft command (e.g. list, help, stop)...'
-                  : 'Start the server to send commands'
-            }
-            value={commandInput}
-            onChange={(e) => setCommandInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowUp' && history.length > 0) {
-                e.preventDefault();
-                const nextIdx = Math.min(historyIdx + 1, history.length - 1);
-                setHistoryIdx(nextIdx);
-                setCommandInput(history[nextIdx]);
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                if (historyIdx <= 0) {
-                  setHistoryIdx(-1);
-                  setCommandInput('');
-                } else {
-                  const nextIdx = historyIdx - 1;
-                  setHistoryIdx(nextIdx);
-                  setCommandInput(history[nextIdx]);
-                }
-              }
-            }}
-            className="font-mono-tabular min-h-[44px] sm:min-h-[36px] flex-1 bg-transparent px-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            disabled={!isRunning || !canWriteConsole || !commandInput.trim()}
-          >
-            <Send size={13} aria-hidden="true" />
-            <span>Send</span>
-          </Button>
-        </form>
-      </section>
-
-      {/* Runtime details & Deletion */}
-      <section className="surface-card flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1 text-[12.5px] text-[var(--text-muted)]">
-          <p>
-            Docker Image:{' '}
-            <code className="font-mono-tabular text-[var(--text-primary)]">{server.docker_image}</code>
+      ) : workspaceTab === 'content' ? (
+        <ServerContentHub
+          server={server}
+          networkEndpoints={networkEndpoints}
+          canManage={canManageMods}
+          onServerUpdated={() => loadDetail(true)}
+        />
+      ) : (
+        <section className="surface-card p-5 sm:p-6">
+          <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">
+            Public Addresses & Bedrock UDP
+          </h2>
+          <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+            Override how players connect to this instance or customize GeyserMC UDP forwarding.
           </p>
-          <p>
-            Container ID:{' '}
-            <code className="font-mono-tabular text-[var(--text-primary)]">
-              {server.container_id ? server.container_id.slice(0, 12) : 'Not created yet'}
-            </code>
-          </p>
-        </div>
 
-        {canDelete && (
-          <Button variant="danger" size="sm" onClick={() => setDeleteConfirmOpen(true)}>
-            <Trash2 size={14} aria-hidden="true" />
-            <span>Delete server</span>
-          </Button>
-        )}
-      </section>
+          <form onSubmit={handleSaveNetwork} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <FormField
+              label={`Public Java Address (overrides local :${server.port})`}
+              placeholder={networkEndpoints?.public_java_address || `host:${server.port}`}
+              disabled={!canEditNetwork}
+              className="font-mono-tabular"
+              value={netJavaAddr}
+              onChange={(e) => setNetJavaAddr(e.target.value)}
+            />
+            <FormField
+              label="Local Java TCP Port"
+              type="number"
+              disabled
+              className="font-mono-tabular opacity-75"
+              value={server.port}
+            />
+
+            <div className="sm:col-span-2">
+              <label className="flex items-center gap-2.5 text-[13px]">
+                <input
+                  type="checkbox"
+                  disabled={!canEditNetwork}
+                  checked={netBedrockEnabled}
+                  onChange={(e) => setNetBedrockEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--accent)]"
+                />
+                <span className="font-medium text-[var(--text-primary)]">
+                  Expose Bedrock UDP port for GeyserMC crossplay
+                </span>
+              </label>
+            </div>
+
+            <FormField
+              label="Local Bedrock UDP Port"
+              type="number"
+              min={1024}
+              max={65535}
+              disabled={!canEditNetwork || !netBedrockEnabled}
+              className="font-mono-tabular"
+              value={netBedrockPort}
+              onChange={(e) => setNetBedrockPort(Number.parseInt(e.target.value || '19132', 10))}
+            />
+            <FormField
+              label="Public Bedrock Address (Playit / Domain)"
+              placeholder={networkEndpoints?.public_bedrock_address || 'bedrock.rawr.my.id:46406'}
+              disabled={!canEditNetwork || !netBedrockEnabled}
+              className="font-mono-tabular"
+              value={netBedrockAddr}
+              onChange={(e) => setNetBedrockAddr(e.target.value)}
+            />
+
+            {netStatusMsg && (
+              <div className="sm:col-span-2 rounded-[8px] bg-[var(--accent-tint)] px-3 py-2 text-[13px] font-medium text-[var(--accent-text)]">
+                {netStatusMsg}
+              </div>
+            )}
+
+            {canEditNetwork && (
+              <div className="sm:col-span-2 flex justify-end">
+                <Button type="submit" variant="primary" loading={netSaving}>
+                  Save network configuration
+                </Button>
+              </div>
+            )}
+          </form>
+        </section>
+      )}
 
       {/* Kill Confirmation Modal */}
       <Dialog
         open={killConfirmOpen}
         onClose={() => setKillConfirmOpen(false)}
         title={`Force kill ${server.name}?`}
-        description="SIGKILL terminates the Java process immediately without saving chunks. Use Stop unless the server is frozen."
+        description="Terminates the Java process immediately without saving chunks. Use Stop unless the server is frozen."
       >
         <div className="flex justify-end gap-2">
           <Button variant="secondary" autoFocus onClick={() => setKillConfirmOpen(false)}>
@@ -573,7 +746,7 @@ export function ServerDetailPage({
         open={deleteConfirmOpen}
         onClose={() => setDeleteConfirmOpen(false)}
         title={`Delete ${server.name}?`}
-        description="Removes the Docker container and server configuration from ObsidianDeck."
+        description="Removes this server and its configuration from ObsidianDeck."
       >
         <div className="space-y-4">
           <label className="flex items-center gap-2.5 text-[13px]">

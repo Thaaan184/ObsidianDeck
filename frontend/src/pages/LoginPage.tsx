@@ -17,13 +17,14 @@ import {
 interface LoginPageProps {
   initialized: boolean;
   version: string;
+  notice?: string | null;
   onSuccess: (user: UserProfile) => void;
 }
 
 const CLI_INIT_COMMAND =
   'docker exec -it obsidiandeck obsidiandeck-server create-owner --username admin --password "YourStrongPassword"';
 
-export function LoginPage({ initialized, version, onSuccess }: LoginPageProps) {
+export function LoginPage({ initialized, version, notice, onSuccess }: LoginPageProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
@@ -100,13 +101,13 @@ export function LoginPage({ initialized, version, onSuccess }: LoginPageProps) {
             Control every world from one obsidian deck.
           </h1>
           <p className="mt-4 max-w-[42ch] text-[15px] leading-relaxed text-[var(--text-muted)]">
-            Isolated Java runtimes, automatic OOM memory headroom, and real-time ANSI console streaming engineered in Rust.
+            Live console streaming, mod & plugin management, and instant server provisioning in one fast panel.
           </p>
         </motion.div>
 
         <div className="relative z-10 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px] text-[var(--text-muted)]">
           <span className="font-mono-tabular text-[var(--accent-text)]">v{version}</span>
-          <span>Single-host Docker control plane</span>
+          <span>Minecraft Java Panel</span>
         </div>
       </aside>
 
@@ -124,6 +125,14 @@ export function LoginPage({ initialized, version, onSuccess }: LoginPageProps) {
         </div>
 
         <div className="mx-auto my-auto w-full max-w-[390px] py-8">
+          {notice && (
+            <div
+              role="status"
+              className="mb-4 rounded-[10px] bg-[var(--warn-tint)] px-3.5 py-2.5 text-[13px] font-medium text-[var(--warn-text)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]"
+            >
+              {notice}
+            </div>
+          )}
           {!initialized && (
             <div className="surface-card mb-6 p-4 shadow-[inset_0_0_0_1px_var(--ring-hover)]">
               <div className="flex items-start gap-2.5">

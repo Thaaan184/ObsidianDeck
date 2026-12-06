@@ -1,7 +1,7 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -26,34 +26,43 @@ pub fn router() -> Router<AppState> {
         .route("/catalog/{software}", get(get_software_catalog))
         .route("/", get(list_servers).post(create_server))
         .route("/{id}", get(get_server).delete(delete_server))
+        .route("/{id}/network", patch(update_server_network))
         .route("/{id}/power", post(power_server))
         .route("/{id}/command", post(send_server_command))
         .route("/{id}/ws", get(server_console_ws))
+        .nest("/{id}/content", crate::routes::content::router())
 }
 
+const SERVER_SELECT_COLS: &str =
+    "id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at, public_address, bedrock_enabled, bedrock_port, bedrock_public_address";
+
 #[derive(Serialize, sqlx::FromRow)]
-struct ServerRow {
-    id: String,
-    name: String,
-    slug: String,
-    software: String,
-    mc_version: String,
-    java_version: i64,
-    memory_mb: i64,
-    container_memory_mb: i64,
-    port: i64,
-    status: String,
-    container_id: Option<String>,
-    auto_sleep_enabled: bool,
-    jvm_preset: String,
-    custom_jvm_args: String,
-    docker_image: String,
-    startup_jar: String,
-    loader_version: Option<String>,
-    last_exit_code: Option<i64>,
-    last_oom_killed: bool,
-    last_error: Option<String>,
-    created_at: String,
+pub(crate) struct ServerRow {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) slug: String,
+    pub(crate) software: String,
+    pub(crate) mc_version: String,
+    pub(crate) java_version: i64,
+    pub(crate) memory_mb: i64,
+    pub(crate) container_memory_mb: i64,
+    pub(crate) port: i64,
+    pub(crate) status: String,
+    pub(crate) container_id: Option<String>,
+    pub(crate) auto_sleep_enabled: bool,
+    pub(crate) jvm_preset: String,
+    pub(crate) custom_jvm_args: String,
+    pub(crate) docker_image: String,
+    pub(crate) startup_jar: String,
+    pub(crate) loader_version: Option<String>,
+    pub(crate) last_exit_code: Option<i64>,
+    pub(crate) last_oom_killed: bool,
+    pub(crate) last_error: Option<String>,
+    pub(crate) created_at: String,
+    pub(crate) public_address: Option<String>,
+    pub(crate) bedrock_enabled: bool,
+    pub(crate) bedrock_port: i64,
+    pub(crate) bedrock_public_address: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +77,7 @@ pub struct CreateServerRequest {
     #[serde(default)]
     pub custom_jvm_args: String,
     pub java_version: Option<i64>,
+    pub public_address: Option<String>,
     pub eula_accepted: bool,
     #[serde(default)]
     pub start_after_create: bool,
@@ -101,7 +111,7 @@ pub struct CommandRequest {
     pub command: String,
 }
 
-async fn resolve_server_permissions(
+pub(crate) async fn resolve_server_permissions(
     state: &AppState,
     user: &AuthUser,
     server_id: &str,
@@ -139,20 +149,18 @@ async fn resolve_server_permissions(
     Ok(parsed.into_iter().collect())
 }
 
-async fn require_server_perm(
+pub(crate) async fn require_server_perm(
     state: &AppState,
     user: &AuthUser,
     server_id: &str,
     needed: ServerPermission,
 ) -> AppResult<ServerRow> {
-    let server = sqlx::query_as::<_, ServerRow>(
-        "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
-         FROM servers WHERE id = ?",
-    )
-    .bind(server_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
+    let query = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+    let server = sqlx::query_as::<_, ServerRow>(&query)
+        .bind(server_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
 
     let perms = resolve_server_permissions(state, user, server_id).await?;
     if !perms.contains(&needed) {
@@ -212,15 +220,13 @@ async fn list_servers(
     let can_see_all = auth_user.role == Role::Owner || auth_user.role == Role::SubAdmin;
 
     let mut servers = if can_see_all {
-        sqlx::query_as::<_, ServerRow>(
-            "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
-             FROM servers ORDER BY created_at DESC",
-        )
-        .fetch_all(&state.db)
-        .await?
+        let q = format!("SELECT {SERVER_SELECT_COLS} FROM servers ORDER BY created_at DESC");
+        sqlx::query_as::<_, ServerRow>(&q)
+            .fetch_all(&state.db)
+            .await?
     } else {
         sqlx::query_as::<_, ServerRow>(
-            "SELECT s.id, s.name, s.slug, s.software, s.mc_version, s.java_version, s.memory_mb, s.container_memory_mb, s.port, s.status, s.container_id, s.auto_sleep_enabled, s.jvm_preset, s.custom_jvm_args, s.docker_image, s.startup_jar, s.loader_version, s.last_exit_code, s.last_oom_killed, s.last_error, s.created_at
+            "SELECT s.id, s.name, s.slug, s.software, s.mc_version, s.java_version, s.memory_mb, s.container_memory_mb, s.port, s.status, s.container_id, s.auto_sleep_enabled, s.jvm_preset, s.custom_jvm_args, s.docker_image, s.startup_jar, s.loader_version, s.last_exit_code, s.last_oom_killed, s.last_error, s.created_at, s.public_address, s.bedrock_enabled, s.bedrock_port, s.bedrock_public_address
              FROM servers s
              INNER JOIN server_permissions sp ON sp.server_id = s.id
              WHERE sp.user_id = ?
@@ -330,10 +336,17 @@ async fn create_server(
     )
     .await?;
 
+    let public_address = payload
+        .public_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let now = Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT INTO servers (id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO servers (id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, public_address, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&server_id)
     .bind(&name)
@@ -349,18 +362,17 @@ async fn create_server(
     .bind(&docker_image)
     .bind(&artifact.startup_jar)
     .bind(&artifact.loader_version)
+    .bind(&public_address)
     .bind(&now)
     .bind(&now)
     .execute(&state.db)
     .await?;
 
-    let mut server = sqlx::query_as::<_, ServerRow>(
-        "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
-         FROM servers WHERE id = ?",
-    )
-    .bind(&server_id)
-    .fetch_one(&state.db)
-    .await?;
+    let select_q = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+    let mut server = sqlx::query_as::<_, ServerRow>(&select_q)
+        .bind(&server_id)
+        .fetch_one(&state.db)
+        .await?;
 
     if payload.start_after_create {
         start_server_container(&state, &mut server).await?;
@@ -434,14 +446,12 @@ async fn delete_server(
         ));
     }
 
-    let server = sqlx::query_as::<_, ServerRow>(
-        "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at
-         FROM servers WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
+    let select_q = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+    let server = sqlx::query_as::<_, ServerRow>(&select_q)
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
 
     if let Some(ref cid) = server.container_id {
         state.runtime.remove_container(cid).await?;
@@ -476,6 +486,86 @@ async fn delete_server(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+pub struct UpdateNetworkRequest {
+    pub public_address: Option<String>,
+    pub bedrock_enabled: bool,
+    pub bedrock_port: u16,
+    pub bedrock_public_address: Option<String>,
+}
+
+async fn update_server_network(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateNetworkRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let perms = resolve_server_permissions(&state, &auth_user, &id).await?;
+    let needed = if perms.contains(&ServerPermission::ConfigEdit) {
+        ServerPermission::ConfigEdit
+    } else {
+        ServerPermission::StartupEdit
+    };
+    let _server = require_server_perm(&state, &auth_user, &id, needed).await?;
+
+    if payload.bedrock_port < 1024 {
+        return Err(AppError::BadRequest(
+            "Bedrock UDP port must be 1024 or higher.".to_string(),
+        ));
+    }
+
+    let public_address = payload
+        .public_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let bedrock_public_address = payload
+        .bedrock_public_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    sqlx::query(
+        "UPDATE servers
+         SET public_address = ?, bedrock_enabled = ?, bedrock_port = ?, bedrock_public_address = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&public_address)
+    .bind(if payload.bedrock_enabled { 1 } else { 0 })
+    .bind(payload.bedrock_port as i64)
+    .bind(&bedrock_public_address)
+    .bind(Utc::now().to_rfc3339())
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+
+    let select_q = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+    let updated = sqlx::query_as::<_, ServerRow>(&select_q)
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "servers.network_updated",
+        Some("server"),
+        Some(&id),
+        Some(serde_json::json!({
+            "bedrock_enabled": payload.bedrock_enabled,
+            "bedrock_port": payload.bedrock_port,
+        })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "server": updated })))
+}
+
 async fn start_server_container(state: &AppState, server: &mut ServerRow) -> AppResult<()> {
     if let Some(ref old_cid) = server.container_id {
         let _ = state.runtime.remove_container(old_cid).await;
@@ -506,6 +596,11 @@ async fn start_server_container(state: &AppState, server: &mut ServerRow) -> App
         image: server.docker_image.clone(),
         host_data_dir: host_dir,
         host_port: server.port as u16,
+        bedrock_port: if server.bedrock_enabled {
+            Some(server.bedrock_port as u16)
+        } else {
+            None
+        },
         container_memory_mb: server.container_memory_mb,
         cmd,
     };
@@ -671,9 +766,8 @@ async fn handle_console_ws(
                 }
             }
             _ = ticker.tick() => {
-                if let Ok(latest) = sqlx::query_as::<_, ServerRow>(
-                    "SELECT id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at FROM servers WHERE id = ?",
-                )
+                let select_q = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+                if let Ok(latest) = sqlx::query_as::<_, ServerRow>(&select_q)
                 .bind(&server.id)
                 .fetch_optional(&state.db)
                 .await

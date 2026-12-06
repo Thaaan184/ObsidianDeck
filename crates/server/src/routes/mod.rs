@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod content;
 pub mod servers;
 pub mod system;
 pub mod users;

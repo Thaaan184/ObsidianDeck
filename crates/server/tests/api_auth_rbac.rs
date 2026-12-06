@@ -14,14 +14,7 @@ use obsidiandeck_server::{build_app, AppState};
 
 async fn test_app() -> (axum::Router, sqlx::SqlitePool, tempfile::TempDir) {
     let dir = tempdir().expect("tempdir");
-    let config = AppConfig {
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.path().to_path_buf(),
-        host_data_dir: dir.path().to_path_buf(),
-        docker_socket: None,
-        cookie_secure: false,
-        allow_mock_runtime: true,
-    };
+    let config = AppConfig::for_mock_dir(dir.path().to_path_buf());
     let pool = init_pool(&config.db_path()).await.expect("db");
     let state = AppState::new(config, pool.clone(), Arc::new(MockRuntime::default()));
     (build_app(state), pool, dir)

@@ -6,6 +6,7 @@ pub mod error;
 pub mod minecraft;
 pub mod routes;
 pub mod runtime;
+pub mod settings;
 pub mod state;
 pub mod static_assets;
 pub mod system;
@@ -26,7 +27,7 @@ pub fn build_app(state: AppState) -> Router {
         .nest("/api/v1", api)
         .fallback(static_assets::serve_spa)
         .layer(middleware::from_fn(security_headers))
-        .layer(RequestBodyLimitLayer::new(8 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(100 * 1024 * 1024))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)

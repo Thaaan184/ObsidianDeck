@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AppShell, type NavRoute } from './components/AppShell';
 import { ErrorState, LoadingSkeleton } from './components/ui/StateViews';
@@ -6,7 +6,9 @@ import {
   api,
   ApiError,
   hasGlobalPerm,
+  setUnauthorizedHandler,
   type HostTelemetry,
+  type PublicNetworkEndpoints,
   type ServerSummary,
   type UserProfile,
 } from './lib/api';
@@ -25,11 +27,24 @@ type BootState =
 
 export function App() {
   const [boot, setBoot] = useState<BootState>({ kind: 'loading' });
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [route, setRoute] = useState<NavRoute>('servers');
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const [selectedServerName, setSelectedServerName] = useState<string | null>(null);
   const [servers, setServers] = useState<ServerSummary[]>([]);
   const [dockerInfo, setDockerInfo] = useState<HostTelemetry['docker'] | null>(null);
+  const [networkEndpoints, setNetworkEndpoints] = useState<PublicNetworkEndpoints | null>(null);
+  const [idleWarningSeconds, setIdleWarningSeconds] = useState<number | null>(null);
+  const lastActivityRef = useRef<number>(Date.now());
+
+  const loadEndpoints = useCallback(async () => {
+    try {
+      const res = await api.publicEndpoints();
+      setNetworkEndpoints(res.endpoints);
+    } catch {
+      // Ignore endpoint lookup error; falls back cleanly to hostnames
+    }
+  }, []);
 
   const bootstrap = useCallback(async () => {
     setBoot({ kind: 'loading' });
@@ -41,7 +56,9 @@ export function App() {
       }
       try {
         const user = await api.me();
+        lastActivityRef.current = Date.now();
         setBoot({ kind: 'ready', user });
+        void loadEndpoints();
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           setBoot({ kind: 'login', initialized: true, version: health.version });
@@ -52,28 +69,88 @@ export function App() {
     } catch (err) {
       setBoot({
         kind: 'error',
-        message: err instanceof ApiError ? err.message : 'Unable to reach ObsidianDeck backend.',
+        message: err instanceof ApiError ? err.message : 'Unable to reach ObsidianDeck control plane.',
       });
     }
-  }, []);
+  }, [loadEndpoints]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
   const handleHostUpdate = useCallback((host: HostTelemetry) => {
-    setDockerInfo(host.docker);
+    setDockerInfo(host.docker ?? null);
   }, []);
 
-  const handleLogout = useCallback(async () => {
+  const handleLogout = useCallback(async (notice?: string) => {
     try {
       await api.logout();
+    } catch {
+      // Ignore logout failure when session already expired
     } finally {
       setSelectedServerId(null);
       setSelectedServerName(null);
+      setIdleWarningSeconds(null);
+      setNetworkEndpoints(null);
+      setAuthNotice(notice ?? null);
       setBoot({ kind: 'login', initialized: true, version: '0.1.0' });
       setRoute('servers');
     }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler((msg) => {
+      void handleLogout(msg || 'Session timed out due to inactivity.');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [handleLogout]);
+
+  useEffect(() => {
+    if (boot.kind !== 'ready') return;
+    const timeoutMinutes = networkEndpoints?.session_idle_timeout_minutes ?? 30;
+    const timeoutMs = timeoutMinutes * 60_000;
+    const warningMs = Math.min(120_000, Math.floor(timeoutMs / 4));
+
+    let lastRecorded = 0;
+    const markActive = () => {
+      const now = Date.now();
+      if (now - lastRecorded > 1000) {
+        lastRecorded = now;
+        lastActivityRef.current = now;
+        setIdleWarningSeconds(null);
+      }
+    };
+
+    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'] as const;
+    for (const ev of events) {
+      window.addEventListener(ev, markActive, { passive: true, capture: true });
+    }
+
+    const interval = window.setInterval(() => {
+      const elapsed = Date.now() - lastActivityRef.current;
+      const remaining = timeoutMs - elapsed;
+      if (remaining <= 0) {
+        window.clearInterval(interval);
+        void handleLogout(`Signed out automatically after ${timeoutMinutes} minutes of inactivity.`);
+      } else if (remaining <= warningMs) {
+        setIdleWarningSeconds(Math.ceil(remaining / 1000));
+      } else {
+        setIdleWarningSeconds(null);
+      }
+    }, 1000);
+
+    return () => {
+      for (const ev of events) {
+        window.removeEventListener(ev, markActive, { capture: true });
+      }
+      window.clearInterval(interval);
+    };
+  }, [boot.kind, handleLogout, networkEndpoints?.session_idle_timeout_minutes]);
+
+  const extendSession = useCallback(() => {
+    lastActivityRef.current = Date.now();
+    setIdleWarningSeconds(null);
+    void api.me();
   }, []);
 
   return (
@@ -81,14 +158,14 @@ export function App() {
       {boot.kind === 'loading' ? (
         <main className="mx-auto flex min-h-dvh max-w-[520px] items-center px-4">
           <div className="w-full">
-            <LoadingSkeleton label="Connecting to ObsidianDeck control plane..." rows={3} />
+            <LoadingSkeleton label="Connecting to ObsidianDeck..." rows={3} />
           </div>
         </main>
       ) : boot.kind === 'error' ? (
         <main className="mx-auto flex min-h-dvh max-w-[520px] items-center px-4">
           <div className="w-full">
             <ErrorState
-              title="Control plane unreachable"
+              title="Panel unreachable"
               message={boot.message}
               onRetry={() => void bootstrap()}
             />
@@ -98,7 +175,13 @@ export function App() {
         <LoginPage
           initialized={boot.initialized}
           version={boot.version}
-          onSuccess={(user) => setBoot({ kind: 'ready', user })}
+          notice={authNotice}
+          onSuccess={(user) => {
+            lastActivityRef.current = Date.now();
+            setAuthNotice(null);
+            setBoot({ kind: 'ready', user });
+            void loadEndpoints();
+          }}
         />
       ) : (
         (() => {
@@ -126,8 +209,10 @@ export function App() {
                   setSelectedServerName(null);
                 }
               }}
-              onLogout={handleLogout}
+              onLogout={() => handleLogout()}
               dockerInfo={dockerInfo}
+              idleWarningSeconds={idleWarningSeconds}
+              onExtendSession={extendSession}
             >
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
@@ -142,6 +227,7 @@ export function App() {
                     <ServerDetailPage
                       serverId={selectedServerId}
                       currentUser={boot.user}
+                      networkEndpoints={networkEndpoints}
                       onBack={() => {
                         setSelectedServerId(null);
                         setSelectedServerName(null);
@@ -155,6 +241,7 @@ export function App() {
                   ) : effectiveRoute === 'servers' ? (
                     <ServersPage
                       currentUser={boot.user}
+                      networkEndpoints={networkEndpoints}
                       onHostUpdate={handleHostUpdate}
                       onServersUpdate={setServers}
                       onOpenServer={(id) => setSelectedServerId(id)}
@@ -167,6 +254,7 @@ export function App() {
                     <SettingsPage
                       user={boot.user}
                       onUserUpdated={(next) => setBoot({ kind: 'ready', user: next })}
+                      onEndpointsUpdated={setNetworkEndpoints}
                     />
                   )}
                 </motion.div>

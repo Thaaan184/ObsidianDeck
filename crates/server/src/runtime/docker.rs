@@ -187,6 +187,17 @@ impl ContainerRuntime for DockerRuntime {
             }]),
         );
 
+        if let Some(bedrock_port) = spec.bedrock_port {
+            exposed_ports.insert("19132/udp".to_string(), HashMap::new());
+            port_bindings.insert(
+                "19132/udp".to_string(),
+                Some(vec![PortBinding {
+                    host_ip: Some("0.0.0.0".to_string()),
+                    host_port: Some(bedrock_port.to_string()),
+                }]),
+            );
+        }
+
         let puid = std::env::var("PUID")
             .ok()
             .filter(|v| !v.trim().is_empty())

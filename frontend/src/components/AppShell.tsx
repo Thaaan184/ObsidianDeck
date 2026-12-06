@@ -3,6 +3,7 @@ import {
   Activity,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Command,
   LogOut,
   Menu,
@@ -42,6 +43,8 @@ interface AppShellProps {
   onNavigate: (next: NavRoute) => void;
   onLogout: () => Promise<void>;
   dockerInfo?: DockerHealthInfo | null;
+  idleWarningSeconds?: number | null;
+  onExtendSession?: () => void;
   children: ReactNode;
 }
 
@@ -54,6 +57,8 @@ export function AppShell({
   onNavigate,
   onLogout,
   dockerInfo,
+  idleWarningSeconds,
+  onExtendSession,
   children,
 }: AppShellProps) {
   const [collapsed, setCollapsed] = useState(false);
@@ -304,9 +309,9 @@ export function AppShell({
   );
 
   return (
-    <div className="flex min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="flex h-dvh overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <aside
-        className={`hidden lg:flex lg:shrink-0 lg:flex-col bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-subtle)] transition-[width] duration-200 ease-[var(--ease-out-expo)] ${
+        className={`hidden lg:flex lg:h-dvh lg:shrink-0 lg:flex-col bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-subtle)] transition-[width] duration-200 ease-[var(--ease-out-expo)] ${
           collapsed ? 'w-[68px]' : 'w-[244px]'
         }`}
       >
@@ -330,8 +335,8 @@ export function AppShell({
         </div>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="command-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
+      <div className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="command-bar shrink-0 z-30 flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               ref={mobileMenuTriggerRef}
@@ -362,7 +367,7 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {dockerInfo && (
+            {user.role === 'owner' && dockerInfo && (
               <div className="hidden sm:block">
                 <StatusBadge
                   tone={dockerInfo.connected ? 'ok' : 'danger'}
@@ -404,9 +409,31 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full min-w-0 max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:py-8">
-          {children}
-        </main>
+        <div data-testid="workspace-scroll" className="min-w-0 flex-1 overflow-y-auto">
+          <main className="mx-auto w-full min-w-0 max-w-[1280px] px-4 py-6 sm:px-6 lg:py-8">
+            {typeof idleWarningSeconds === 'number' && idleWarningSeconds > 0 && (
+              <div
+                role="status"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[var(--warn-tint)] px-4 py-2.5 text-[13px] text-[var(--warn-text)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]"
+              >
+                <span className="inline-flex items-center gap-2 font-medium">
+                  <Clock size={15} aria-hidden="true" />
+                  <span>Session will lock automatically in {idleWarningSeconds}s due to inactivity.</span>
+                </span>
+                {onExtendSession && (
+                  <button
+                    type="button"
+                    onClick={onExtendSession}
+                    className="rounded-[7px] bg-[var(--bg-surface)] px-3 py-1 text-[12px] font-semibold text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-hover)] hover:bg-[var(--bg-elevated)]"
+                  >
+                    Stay signed in
+                  </button>
+                )}
+              </div>
+            )}
+            {children}
+          </main>
+        </div>
       </div>
 
       <Dialog

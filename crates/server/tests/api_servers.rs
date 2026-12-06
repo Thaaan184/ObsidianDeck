@@ -14,14 +14,7 @@ use obsidiandeck_server::{build_app, AppState};
 
 async fn test_app() -> (axum::Router, sqlx::SqlitePool, tempfile::TempDir) {
     let dir = tempdir().expect("tempdir");
-    let config = AppConfig {
-        bind_addr: "127.0.0.1:0".parse().unwrap(),
-        data_dir: dir.path().to_path_buf(),
-        host_data_dir: dir.path().to_path_buf(),
-        docker_socket: None,
-        cookie_secure: false,
-        allow_mock_runtime: true,
-    };
+    let config = AppConfig::for_mock_dir(dir.path().to_path_buf());
     let pool = init_pool(&config.db_path()).await.expect("db");
     let state = AppState::new(config, pool.clone(), Arc::new(MockRuntime::default()));
     (build_app(state), pool, dir)
@@ -237,7 +230,192 @@ async fn server_lifecycle_oom_headroom_and_subuser_rbac() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // 5. Stop and delete server with files
+    // 5. Non-Owner host telemetry redaction + Owner full host telemetry
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/system/host")
+                .header(header::COOKIE, &subuser_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let sub_host = json_body(res).await;
+    assert_eq!(sub_host["host"]["detailed"], false);
+    assert!(sub_host["host"].get("os_name").is_none());
+    assert!(sub_host["host"].get("cpu_brand").is_none());
+    assert!(sub_host["host"].get("docker").is_none());
+    assert!(sub_host["host"].get("cpu_usage_percent").is_some());
+    assert!(sub_host["host"].get("memory_used_bytes").is_some());
+    assert!(sub_host["host"].get("disk_total_bytes").is_some());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/system/host")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let owner_host = json_body(res).await;
+    assert_eq!(owner_host["host"]["detailed"], true);
+    assert!(owner_host["host"].get("os_name").is_some());
+    assert!(owner_host["host"].get("docker").is_some());
+
+    // 6. Panel settings & network endpoints
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/system/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_panel_url": "https://panel.rawr.my.id",
+                        "public_java_address": "mcgraw-fastest.tun.ply.gg",
+                        "public_bedrock_address": "bedrock.rawr.my.id:46406",
+                        "session_idle_timeout_minutes": 15
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let saved_ep = json_body(res).await;
+    assert_eq!(saved_ep["endpoints"]["public_java_address"], "mcgraw-fastest.tun.ply.gg");
+
+    // 7. Server network update + content upload/toggle/delete
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/servers/{server_id}/network"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_address": "play.rawr.my.id",
+                        "bedrock_enabled": true,
+                        "bedrock_port": 19132,
+                        "bedrock_public_address": "bedrock.rawr.my.id:46406"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let net_body = json_body(res).await;
+    assert_eq!(net_body["server"]["bedrock_enabled"], true);
+    assert_eq!(net_body["server"]["public_address"], "play.rawr.my.id");
+
+    let boundary = "----ObsidianBoundary";
+    let mut multipart_bytes = Vec::new();
+    multipart_bytes.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"demo-plugin.jar\"\r\nContent-Type: application/java-archive\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    multipart_bytes.extend_from_slice(b"PK\x03\x04fakejarpayload");
+    multipart_bytes.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/content/upload"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(multipart_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/content/toggle"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"file_name": "demo-plugin.jar"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["enabled"], false);
+    assert!(dir
+        .path()
+        .join("servers")
+        .join(&server_id)
+        .join("plugins")
+        .join("demo-plugin.jar.disabled")
+        .exists());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/servers/{server_id}/content/demo-plugin.jar.disabled"))
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 8. Session inactivity timeout rejects idle sessions after configured minutes
+    let stale_time = (chrono::Utc::now() - chrono::Duration::minutes(20)).to_rfc3339();
+    sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE user_id = ?")
+        .bind(&stale_time)
+        .bind(&subuser_id)
+        .execute(&pool)
+        .await
+        .expect("age session");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/me")
+                .header(header::COOKIE, &subuser_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // 9. Stop and delete server with files
     let res = app
         .clone()
         .oneshot(

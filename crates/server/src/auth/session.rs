@@ -86,24 +86,33 @@ pub async fn create_session(
 pub async fn lookup_session_user_id(
     pool: &SqlitePool,
     raw_token: &str,
+    idle_timeout_minutes: i64,
+    touch_last_seen: bool,
 ) -> AppResult<Option<(String, String)>> {
     let token_hash = hash_token(raw_token);
-    let row: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT id, user_id, expires_at FROM sessions WHERE token_hash = ?",
+    let row: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, user_id, expires_at, last_seen_at FROM sessions WHERE token_hash = ?",
     )
     .bind(&token_hash)
     .fetch_optional(pool)
     .await?;
 
-    let Some((session_id, user_id, expires_at)) = row else {
+    let Some((session_id, user_id, expires_at, last_seen_at)) = row else {
         return Ok(None);
     };
 
+    let now = Utc::now();
     let parsed_exp = DateTime::parse_from_rfc3339(&expires_at)
         .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now() - Duration::seconds(1));
+        .unwrap_or_else(|_| now - Duration::seconds(1));
 
-    if parsed_exp <= Utc::now() {
+    let parsed_last_seen = DateTime::parse_from_rfc3339(&last_seen_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| now - Duration::seconds(1));
+
+    let idle_deadline = parsed_last_seen + Duration::minutes(idle_timeout_minutes.clamp(5, 1440));
+
+    if parsed_exp <= now || idle_deadline <= now {
         sqlx::query("DELETE FROM sessions WHERE id = ?")
             .bind(&session_id)
             .execute(pool)
@@ -111,12 +120,13 @@ pub async fn lookup_session_user_id(
         return Ok(None);
     }
 
-    let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE id = ?")
-        .bind(now)
-        .bind(&session_id)
-        .execute(pool)
-        .await?;
+    if touch_last_seen {
+        sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE id = ?")
+            .bind(now.to_rfc3339())
+            .bind(&session_id)
+            .execute(pool)
+            .await?;
+    }
 
     Ok(Some((session_id, user_id)))
 }
