@@ -26,9 +26,9 @@ export function StatusBadge({ tone, label }: StatusBadgeProps) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-[6px] px-2 py-0.5 text-[12px] font-semibold ${toneStyles[tone]}`}
+      className={`inline-flex items-center gap-1.5 rounded-[5px] px-2 py-0.5 text-[11.5px] font-semibold tracking-[-0.01em] ${toneStyles[tone]}`}
     >
-      <Icon size={13} aria-hidden="true" />
+      <Icon size={12} aria-hidden="true" />
       <span>{label}</span>
     </span>
   );

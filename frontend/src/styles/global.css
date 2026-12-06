@@ -37,7 +37,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Ensure every enabled interactive control shows pointer affordance */
   a[href],
   button:not(:disabled),
   summary,
@@ -64,6 +63,46 @@
   }
 }
 
+/* Typographic roles inspired by style.ai.id */
+.text-display {
+  font-size: clamp(2.15rem, 4.2vw, 3.35rem);
+  font-weight: 650;
+  line-height: 1.07;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+.text-page-title {
+  font-size: 1.625rem;
+  font-weight: 650;
+  line-height: 1.18;
+  letter-spacing: -0.028em;
+  text-wrap: balance;
+}
+
+.text-section-title {
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+}
+
+.text-metric-lg {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.text-micro-label {
+  font-size: 0.72rem;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  color: var(--text-muted);
+}
+
+/* Hairline inset rings instead of flat borders */
 .surface-card {
   background-color: var(--bg-surface);
   box-shadow: inset 0 0 0 1px var(--ring-subtle);
@@ -74,11 +113,27 @@
   background-color: var(--bg-surface);
   box-shadow: inset 0 0 0 1px var(--ring-subtle);
   border-radius: 12px;
-  transition: box-shadow 180ms var(--ease-out-expo), transform 180ms var(--ease-out-expo);
+  transition:
+    box-shadow 240ms var(--ease-out-expo),
+    transform 240ms var(--ease-out-expo),
+    background-color 240ms var(--ease-out-expo);
 }
 
 .surface-card-interactive:hover {
-  box-shadow: inset 0 0 0 1px var(--ring-hover);
+  transform: translateY(-2px);
+  box-shadow: inset 0 0 0 1px var(--ring-hover), var(--shadow-elevated);
+}
+
+/* Subtle obsidian silk atmospheric surface reserved solely for the Login showcase */
+.obsidian-silk-stage {
+  background-color: light-dark(#eceae3, #0b0b0e);
+  background-image:
+    radial-gradient(115% 85% at 15% 15%, light-dark(rgba(4, 120, 87, 0.14), rgba(16, 185, 129, 0.14)) 0%, transparent 56%),
+    radial-gradient(90% 90% at 88% 82%, light-dark(rgba(20, 23, 26, 0.08), rgba(255, 255, 255, 0.045)) 0%, transparent 62%);
+}
+
+.obsidian-silk-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.032'/%3E%3C/svg%3E");
 }
 
 .command-bar {
@@ -89,12 +144,15 @@
 @media (min-width: 1024px) {
   .command-bar {
     background-color: var(--bg-glass);
-    backdrop-filter: blur(20px) saturate(160%);
-    box-shadow: var(--specular-top), inset 0 -1px 0 0 var(--ring-subtle);
+    backdrop-filter: blur(28px) saturate(185%);
+    box-shadow: var(--specular-bar), inset 0 -1px 0 0 var(--ring-subtle);
   }
 }
 
-/* Native <dialog> modal scroll containment & styling */
+.scroll-fade-x {
+  mask-image: linear-gradient(to right, black 0%, black 92%, transparent 100%);
+}
+
 dialog.obsidian-dialog {
   margin: auto;
   padding: 0;
@@ -103,7 +161,7 @@ dialog.obsidian-dialog {
   background-color: var(--bg-surface);
   color: var(--text-primary);
   box-shadow: var(--specular-top), inset 0 0 0 1px var(--ring-hover), var(--shadow-elevated);
-  max-width: min(560px, calc(100vw - 2rem));
+  max-width: min(580px, calc(100vw - 2rem));
   width: 100%;
 }
 
@@ -112,14 +170,14 @@ dialog.obsidian-dialog:modal {
 }
 
 dialog.obsidian-dialog::backdrop {
-  background-color: rgba(8, 10, 12, 0.72);
+  background-color: rgba(8, 9, 11, 0.74);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
 @media (min-width: 1024px) {
   dialog.obsidian-dialog.obsidian-dialog-palette::backdrop {
-    backdrop-filter: blur(8px);
+    backdrop-filter: blur(10px);
   }
 }
 
@@ -134,7 +192,6 @@ dialog.obsidian-dialog::backdrop {
   }
 }
 
-/* Subtle custom scrollbar aligned with palette */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

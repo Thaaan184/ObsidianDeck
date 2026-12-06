@@ -13,10 +13,11 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { BrandMark } from './BrandMark';
 import { Dialog } from './ui/Dialog';
 import { StatusBadge } from './ui/StatusBadge';
-import { hasGlobalPerm, type DockerHealthInfo, type UserProfile } from '../lib/api';
+import { hasGlobalPerm, type DockerHealthInfo, type ServerSummary, type UserProfile } from '../lib/api';
 import {
   getResolvedTheme,
   getThemePreference,
@@ -35,6 +36,9 @@ interface NavGroup {
 interface AppShellProps {
   user: UserProfile;
   route: NavRoute;
+  breadcrumbDetail?: string | null;
+  servers?: ServerSummary[];
+  onSelectServer?: (serverId: string) => void;
   onNavigate: (next: NavRoute) => void;
   onLogout: () => Promise<void>;
   dockerInfo?: DockerHealthInfo | null;
@@ -44,6 +48,9 @@ interface AppShellProps {
 export function AppShell({
   user,
   route,
+  breadcrumbDetail,
+  servers = [],
+  onSelectServer,
   onNavigate,
   onLogout,
   dockerInfo,
@@ -118,6 +125,19 @@ export function AppShell({
         setPaletteOpen(false);
       },
     }));
+    for (const srv of servers) {
+      if (onSelectServer) {
+        base.push({
+          id: `srv-${srv.id}`,
+          label: `Open ${srv.name}`,
+          hint: `${srv.software} ${srv.mc_version}`,
+          run: () => {
+            onSelectServer(srv.id);
+            setPaletteOpen(false);
+          },
+        });
+      }
+    }
     base.push({
       id: 'toggle-theme',
       label: isDark ? 'Switch to Light theme' : 'Switch to Dark theme',
@@ -137,8 +157,10 @@ export function AppShell({
       },
     });
     const q = paletteQuery.trim().toLowerCase();
-    return q ? base.filter((a) => a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q)) : base;
-  }, [allNavItems, isDark, onLogout, onNavigate, paletteQuery]);
+    return q
+      ? base.filter((a) => a.label.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q))
+      : base;
+  }, [allNavItems, isDark, onLogout, onNavigate, onSelectServer, paletteQuery, servers]);
 
   const renderNavContent = (isMobileDrawer: boolean) => (
     <div className="flex h-full flex-col">
@@ -174,7 +196,11 @@ export function AppShell({
             onClick={() => setCollapsed((c) => !c)}
             className="hidden lg:inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] hover:bg-[var(--tabs-bar-bg)] hover:text-[var(--text-primary)]"
           >
-            {collapsed ? <ChevronRight size={16} aria-hidden="true" /> : <ChevronLeft size={16} aria-hidden="true" />}
+            {collapsed ? (
+              <ChevronRight size={16} aria-hidden="true" />
+            ) : (
+              <ChevronLeft size={16} aria-hidden="true" />
+            )}
           </button>
         )}
       </div>
@@ -183,9 +209,7 @@ export function AppShell({
         {navGroups.map((group) => (
           <div key={group.label}>
             {(!collapsed || isMobileDrawer) && (
-              <p className="px-2.5 pb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
-                {group.label}
-              </p>
+              <p className="text-micro-label px-2.5 pb-1.5">{group.label}</p>
             )}
             <ul className="space-y-1">
               {group.items.map((item) => {
@@ -202,24 +226,33 @@ export function AppShell({
                         onNavigate(item.id);
                         if (isMobileDrawer) setMobileMenuOpen(false);
                       }}
-                      className={`group relative flex min-h-[44px] sm:min-h-[38px] items-center gap-2.5 rounded-[8px] px-2.5 text-[14px] transition-colors duration-150 ${
+                      className={`group relative flex min-h-[44px] sm:min-h-[38px] items-center gap-2.5 rounded-[8px] px-2.5 text-[13.5px] transition-colors duration-150 ${
                         active
-                          ? 'bg-[var(--tabs-pill-bg)] font-semibold text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]'
-                          : 'font-medium text-[var(--text-muted)] hover:bg-[var(--tabs-bar-bg)] hover:text-[var(--text-primary)]'
+                          ? 'font-semibold text-[var(--text-primary)]'
+                          : 'font-[480] text-[var(--text-muted)] hover:bg-[var(--tabs-bar-bg)] hover:text-[var(--text-primary)]'
                       } ${collapsed && !isMobileDrawer ? 'justify-center px-0' : ''}`}
                     >
                       {active && (
+                        <motion.span
+                          layoutId={isMobileDrawer ? 'mobile-sidebar-pill' : 'desktop-sidebar-pill'}
+                          transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                          className="absolute inset-0 rounded-[8px] bg-[var(--tabs-pill-bg)] shadow-[var(--tabs-pill-shadow)]"
+                        />
+                      )}
+                      {active && (
                         <span
                           aria-hidden="true"
-                          className="h-4 w-[3px] rounded-full bg-[var(--accent)]"
+                          className="relative z-10 h-4 w-[3px] rounded-full bg-[var(--accent)]"
                         />
                       )}
                       <Icon
                         size={17}
                         aria-hidden="true"
-                        className={active ? 'text-[var(--accent-text)]' : ''}
+                        className={`relative z-10 ${active ? 'text-[var(--accent-text)]' : ''}`}
                       />
-                      {(!collapsed || isMobileDrawer) && <span className="truncate">{item.label}</span>}
+                      {(!collapsed || isMobileDrawer) && (
+                        <span className="relative z-10 truncate">{item.label}</span>
+                      )}
                     </a>
                   </li>
                 );
@@ -237,15 +270,21 @@ export function AppShell({
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--accent-tint)] font-mono-tabular text-[13px] font-bold text-[var(--accent-text)]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--accent-tint)] font-mono-tabular text-[12px] font-bold text-[var(--accent-text)]"
           >
             {user.username.slice(0, 2).toUpperCase()}
           </span>
           {(!collapsed || isMobileDrawer) && (
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-semibold text-[var(--text-primary)]">{user.username}</p>
+              <p className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                {user.username}
+              </p>
               <p className="truncate text-[11px] text-[var(--text-muted)]">
-                {user.role === 'owner' ? 'Owner' : user.role === 'sub_admin' ? 'Sub-Admin' : 'Sub-User'}
+                {user.role === 'owner'
+                  ? 'Owner'
+                  : user.role === 'sub_admin'
+                    ? 'Sub-Admin'
+                    : 'Sub-User'}
               </p>
             </div>
           )}
@@ -266,16 +305,14 @@ export function AppShell({
 
   return (
     <div className="flex min-h-dvh bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Desktop persistent sidebar */}
       <aside
         className={`hidden lg:flex lg:shrink-0 lg:flex-col bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-subtle)] transition-[width] duration-200 ease-[var(--ease-out-expo)] ${
-          collapsed ? 'w-[68px]' : 'w-[240px]'
+          collapsed ? 'w-[68px]' : 'w-[244px]'
         }`}
       >
         {renderNavContent(false)}
       </aside>
 
-      {/* Mobile & tablet navigation drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <button
@@ -285,7 +322,7 @@ export function AppShell({
               setMobileMenuOpen(false);
               mobileMenuTriggerRef.current?.focus();
             }}
-            className="fixed inset-0 bg-black/60"
+            className="fixed inset-0 bg-black/65"
           />
           <aside className="relative z-50 flex w-[272px] max-w-[82vw] flex-col bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-hover)]">
             {renderNavContent(true)}
@@ -307,9 +344,21 @@ export function AppShell({
               <Menu size={16} aria-hidden="true" />
               <span>Menu</span>
             </button>
-            <span className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
-              {activeItem.label}
-            </span>
+            <div className="flex min-w-0 items-center gap-2 text-[14px]">
+              <span className="truncate font-semibold text-[var(--text-primary)]">
+                {activeItem.label}
+              </span>
+              {breadcrumbDetail && (
+                <>
+                  <span aria-hidden="true" className="text-[var(--text-muted)]">
+                    /
+                  </span>
+                  <span className="truncate font-medium text-[var(--text-muted)]">
+                    {breadcrumbDetail}
+                  </span>
+                </>
+              )}
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -335,7 +384,7 @@ export function AppShell({
                 setPaletteOpen(true);
               }}
               aria-label="Open command palette"
-              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-2 rounded-[8px] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-medium text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:text-[var(--text-primary)]"
+              className="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-2 rounded-[8px] bg-[var(--bg-elevated)] px-2.5 text-[12px] font-[550] text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] transition-[color,box-shadow] duration-150 hover:text-[var(--text-primary)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
             >
               <Command size={14} aria-hidden="true" />
               <span className="hidden md:inline">Quick jump</span>
@@ -348,7 +397,7 @@ export function AppShell({
               type="button"
               onClick={() => setThemePref(toggleThemeQuick())}
               aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] items-center justify-center rounded-[8px] bg-[var(--bg-elevated)] text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:text-[var(--text-primary)]"
+              className="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:min-w-[34px] items-center justify-center rounded-[8px] bg-[var(--bg-elevated)] text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] transition-[color,box-shadow] duration-150 hover:text-[var(--text-primary)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
             >
               {isDark ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
             </button>
@@ -364,7 +413,7 @@ export function AppShell({
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         title="Quick jump"
-        description="Jump to a section or toggle display preferences."
+        description="Jump to a page, open a Minecraft instance, or switch color scheme."
         palette
       >
         <div className="space-y-3">
@@ -375,7 +424,7 @@ export function AppShell({
             id="cmd-palette-search"
             autoFocus
             type="search"
-            placeholder="Type a destination or action..."
+            placeholder="Type a destination, server, or action..."
             value={paletteQuery}
             onChange={(e) => setPaletteQuery(e.target.value)}
             className="w-full min-h-[44px] sm:min-h-[38px] rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
@@ -391,7 +440,7 @@ export function AppShell({
                   <button
                     type="button"
                     onClick={act.run}
-                    className="flex min-h-[44px] sm:min-h-[38px] w-full items-center justify-between rounded-[8px] px-3 text-left text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--tabs-bar-bg)]"
+                    className="flex min-h-[44px] sm:min-h-[38px] w-full items-center justify-between rounded-[8px] px-3 text-left text-[13px] font-[550] text-[var(--text-primary)] hover:bg-[var(--tabs-bar-bg)]"
                   >
                     <span>{act.label}</span>
                     <span className="text-[11px] text-[var(--text-muted)]">{act.hint}</span>

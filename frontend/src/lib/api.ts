@@ -7,6 +7,19 @@ export type GlobalPermission =
   | 'settings.manage'
   | 'audit.view';
 
+export type ServerPermission =
+  | 'console.read'
+  | 'console.write'
+  | 'power.control'
+  | 'files.read'
+  | 'files.write'
+  | 'sftp.access'
+  | 'mods.manage'
+  | 'backups.manage'
+  | 'config.edit'
+  | 'players.manage'
+  | 'startup.edit';
+
 export const ALL_GLOBAL_PERMISSIONS: { id: GlobalPermission; label: string; description: string }[] = [
   { id: 'users.manage', label: 'Manage Users', description: 'Create, edit, disable, and delete Sub-User accounts' },
   { id: 'servers.create', label: 'Create Servers', description: 'Provision new Minecraft Docker containers' },
@@ -14,6 +27,19 @@ export const ALL_GLOBAL_PERMISSIONS: { id: GlobalPermission; label: string; desc
   { id: 'settings.manage', label: 'Panel Settings', description: 'Configure global panel defaults and integrations' },
   { id: 'audit.view', label: 'View Audit Logs', description: 'Inspect administrative and authentication history' },
 ];
+
+export type ServerSoftware =
+  | 'paper'
+  | 'purpur'
+  | 'fabric'
+  | 'vanilla'
+  | 'folia'
+  | 'velocity'
+  | 'quilt'
+  | 'neoforge'
+  | 'forge';
+
+export type JvmPreset = 'aikar' | 'zgc' | 'minimal';
 
 export interface UserProfile {
   id: string;
@@ -73,15 +99,54 @@ export interface ServerSummary {
   id: string;
   name: string;
   slug: string;
-  software: string;
+  software: ServerSoftware;
   mc_version: string;
   java_version: number;
   memory_mb: number;
   container_memory_mb: number;
   port: number;
   status: 'online' | 'starting' | 'sleeping' | 'stopped' | 'crashed';
+  container_id: string | null;
   auto_sleep_enabled: boolean;
+  jvm_preset: JvmPreset;
+  custom_jvm_args: string;
+  docker_image: string;
+  startup_jar: string;
+  loader_version: string | null;
+  last_exit_code: number | null;
+  last_oom_killed: boolean;
+  last_error: string | null;
   created_at: string;
+}
+
+export interface ContainerRuntimeState {
+  exists: boolean;
+  running: boolean;
+  status: string;
+  exit_code: number | null;
+  oom_killed: boolean;
+  started_at: string | null;
+}
+
+export interface ContainerStatsSnapshot {
+  cpu_percent: number;
+  memory_usage_bytes: number;
+  memory_limit_bytes: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+}
+
+export interface ServerDetailResponse {
+  server: ServerSummary;
+  runtime: ContainerRuntimeState;
+  stats: ContainerStatsSnapshot;
+  permissions: ServerPermission[];
+}
+
+export interface SoftwareCatalog {
+  software: ServerSoftware;
+  versions: { version: string; recommended_java: number; stable: boolean }[];
+  note: string | null;
 }
 
 export interface AuditLogEntry {
@@ -148,11 +213,6 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   health: () => request<HealthResponse>('/system/health'),
-  setupOwner: (payload: { username: string; email?: string; password: string }) =>
-    request<{ user: UserProfile }>('/auth/setup', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
   login: (payload: { username: string; password: string }) =>
     request<{ requires_2fa: boolean; challenge_token?: string; user?: UserProfile }>('/auth/login', {
       method: 'POST',
@@ -213,10 +273,56 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteUser: (id: string) => request<{ ok: boolean }>(`/users/${id}`, { method: 'DELETE' }),
+  assignServerPermissions: (userId: string, serverId: string, permissions: ServerPermission[]) =>
+    request<{ user_id: string; server_id: string; permissions: ServerPermission[] }>(
+      `/users/${userId}/servers/${serverId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ permissions }),
+      },
+    ),
+  serverCatalog: (software: ServerSoftware) =>
+    request<{ catalog: SoftwareCatalog }>(`/servers/catalog/${software}`),
   listServers: () => request<{ servers: ServerSummary[] }>('/servers'),
+  createServer: (payload: {
+    name: string;
+    software: ServerSoftware;
+    mc_version: string;
+    memory_mb: number;
+    port: number;
+    jvm_preset: JvmPreset;
+    custom_jvm_args?: string;
+    java_version?: number;
+    eula_accepted: boolean;
+    start_after_create: boolean;
+  }) =>
+    request<{ server: ServerSummary }>('/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getServer: (id: string) => request<ServerDetailResponse>(`/servers/${id}`),
+  deleteServer: (id: string, deleteFiles: boolean) =>
+    request<{ ok: boolean }>(`/servers/${id}?delete_files=${deleteFiles ? 'true' : 'false'}`, {
+      method: 'DELETE',
+    }),
+  powerAction: (id: string, action: 'start' | 'stop' | 'restart' | 'kill') =>
+    request<{ server: ServerSummary }>(`/servers/${id}/power`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    }),
+  sendCommand: (id: string, command: string) =>
+    request<{ ok: boolean }>(`/servers/${id}/command`, {
+      method: 'POST',
+      body: JSON.stringify({ command }),
+    }),
   hostTelemetry: () => request<{ host: HostTelemetry }>('/system/host'),
   auditLogs: (limit = 50) => request<{ logs: AuditLogEntry[] }>(`/system/audit?limit=${limit}`),
 };
+
+export function serverWsUrl(serverId: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/v1/servers/${serverId}/ws`;
+}
 
 export function hasGlobalPerm(user: UserProfile, perm: GlobalPermission): boolean {
   return user.role === 'owner' || (user.role === 'sub_admin' && user.global_permissions.includes(perm));

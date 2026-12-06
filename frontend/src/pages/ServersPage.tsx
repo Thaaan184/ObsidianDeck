@@ -1,23 +1,45 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Plus, RefreshCw } from 'lucide-react';
+import { CreateServerDialog } from '../components/CreateServerDialog';
 import { Button } from '../components/ui/Button';
+import { CopyButton } from '../components/ui/CopyButton';
 import { SegmentedTabs } from '../components/ui/SegmentedTabs';
 import { EmptyState, ErrorState, LoadingSkeleton } from '../components/ui/StateViews';
 import { StatusBadge, type BadgeTone } from '../components/ui/StatusBadge';
-import { api, ApiError, formatBytes, type HostTelemetry, type ServerSummary } from '../lib/api';
+import {
+  api,
+  ApiError,
+  formatBytes,
+  hasGlobalPerm,
+  type HostTelemetry,
+  type ServerSummary,
+  type UserProfile,
+} from '../lib/api';
 
 type ServerFilter = 'all' | 'online' | 'sleeping' | 'stopped';
 
 interface ServersPageProps {
+  currentUser: UserProfile;
   onHostUpdate: (host: HostTelemetry) => void;
+  onServersUpdate: (servers: ServerSummary[]) => void;
+  onOpenServer: (serverId: string) => void;
 }
 
-export function ServersPage({ onHostUpdate }: ServersPageProps) {
+export function ServersPage({
+  currentUser,
+  onHostUpdate,
+  onServersUpdate,
+  onOpenServer,
+}: ServersPageProps) {
   const [filter, setFilter] = useState<ServerFilter>('all');
   const [servers, setServers] = useState<ServerSummary[]>([]);
   const [host, setHost] = useState<HostTelemetry | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const canCreate = hasGlobalPerm(currentUser, 'servers.create');
+  const displayHostIp = window.location.hostname || 'localhost';
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -26,13 +48,14 @@ export function ServersPage({ onHostUpdate }: ServersPageProps) {
       const [srvRes, hostRes] = await Promise.all([api.listServers(), api.hostTelemetry()]);
       setServers(srvRes.servers);
       setHost(hostRes.host);
+      onServersUpdate(srvRes.servers);
       onHostUpdate(hostRes.host);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to load server inventory.');
     } finally {
       setLoading(false);
     }
-  }, [onHostUpdate]);
+  }, [onHostUpdate, onServersUpdate]);
 
   useEffect(() => {
     void loadData();
@@ -71,43 +94,51 @@ export function ServersPage({ onHostUpdate }: ServersPageProps) {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[24px] font-bold tracking-[-0.025em] text-[var(--text-primary)]">
+          <h1 className="text-page-title text-[var(--text-primary)]">
             Minecraft Servers
           </h1>
           <p className="mt-1 text-[14px] text-[var(--text-muted)]">
-            Manage isolated Java Edition instances running on this Docker host.
+            Provision and control isolated Java Edition containers on this Docker host.
           </p>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => void loadData()} disabled={loading}>
-          <RefreshCw size={14} aria-hidden="true" />
-          <span>Refresh</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => void loadData()} disabled={loading}>
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>Refresh</span>
+          </Button>
+          {canCreate && (
+            <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+              <Plus size={15} aria-hidden="true" />
+              <span>New server</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       {host && (
         <section aria-label="Host capacity summary" className="surface-card p-4 sm:p-5">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div>
-              <p className="text-[12px] font-medium text-[var(--text-muted)]">Host CPU</p>
-              <p className="font-mono-tabular mt-1 text-[16px] font-semibold text-[var(--text-primary)]">
+              <p className="text-micro-label">Host CPU</p>
+              <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
                 {host.cpu_cores} cores ({host.cpu_usage_percent.toFixed(1)}%)
               </p>
             </div>
             <div>
-              <p className="text-[12px] font-medium text-[var(--text-muted)]">Host RAM Available</p>
-              <p className="font-mono-tabular mt-1 text-[16px] font-semibold text-[var(--text-primary)]">
+              <p className="text-micro-label">Host RAM Available</p>
+              <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
                 {formatBytes(host.memory_available_bytes)} / {formatBytes(host.memory_total_bytes)}
               </p>
             </div>
             <div>
-              <p className="text-[12px] font-medium text-[var(--text-muted)]">Storage Free</p>
-              <p className="font-mono-tabular mt-1 text-[16px] font-semibold text-[var(--text-primary)]">
+              <p className="text-micro-label">Storage Free</p>
+              <p className="text-metric-lg mt-1 text-[var(--text-primary)]">
                 {formatBytes(host.disk_available_bytes)} / {formatBytes(host.disk_total_bytes)}
               </p>
             </div>
             <div>
-              <p className="text-[12px] font-medium text-[var(--text-muted)]">Panel Memory</p>
-              <p className="font-mono-tabular mt-1 text-[16px] font-semibold text-[var(--text-primary)]">
+              <p className="text-micro-label">Panel Memory</p>
+              <p className="text-metric-lg mt-1 text-[var(--accent-text)]">
                 {formatBytes(host.panel_rss_bytes)}
               </p>
             </div>
@@ -135,14 +166,19 @@ export function ServersPage({ onHostUpdate }: ServersPageProps) {
         <ErrorState title="Could not load servers" message={error} onRetry={() => void loadData()} />
       ) : filtered.length === 0 ? (
         <EmptyState
-          title={servers.length === 0 ? 'No Minecraft servers provisioned yet' : 'No servers match this filter'}
+          title={servers.length === 0 ? 'No Minecraft servers yet' : 'No servers match this filter'}
           description={
             servers.length === 0
-              ? 'Foundation Milestone 1 is active: authentication, RBAC, host diagnostics, and Docker Engine connectivity are verified. Server container creation arrives in Milestone 2.'
+              ? 'Provision your first Paper, Purpur, Fabric, Vanilla, or Velocity instance. ObsidianDeck automatically selects the right Java runtime and reserves OOM memory headroom.'
               : 'Select "All" above to view all configured instances.'
           }
           action={
-            servers.length > 0 ? (
+            servers.length === 0 && canCreate ? (
+              <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                <Plus size={16} aria-hidden="true" />
+                <span>Create first server</span>
+              </Button>
+            ) : servers.length > 0 ? (
               <Button variant="secondary" size="sm" onClick={() => setFilter('all')}>
                 Show all servers
               </Button>
@@ -153,30 +189,72 @@ export function ServersPage({ onHostUpdate }: ServersPageProps) {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {filtered.map((srv) => {
             const badge = badgeForStatus(srv.status);
+            const address = `${displayHostIp}:${srv.port}`;
             return (
-              <article key={srv.id} className="surface-card-interactive p-5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-[16px] font-semibold text-[var(--text-primary)]">
-                      {srv.name}
-                    </h2>
-                    <p className="font-mono-tabular mt-1 text-[12px] text-[var(--text-muted)]">
-                      {srv.software} {srv.mc_version} · Java {srv.java_version} · Port {srv.port}
-                    </p>
+              <article key={srv.id} className="surface-card-interactive group flex flex-col justify-between p-5">
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[16px] font-[650] tracking-[-0.015em] text-[var(--text-primary)]">
+                        {srv.name}
+                      </h2>
+                      <p className="font-mono-tabular mt-1 text-[12px] text-[var(--text-muted)]">
+                        {srv.software} {srv.mc_version} · Java {srv.java_version} · {srv.jvm_preset.toUpperCase()}
+                      </p>
+                    </div>
+                    <StatusBadge tone={badge.tone} label={badge.label} />
                   </div>
-                  <StatusBadge tone={badge.tone} label={badge.label} />
+
+                  {srv.last_oom_killed && (
+                    <div className="mt-3 flex items-center gap-2 rounded-[8px] bg-[var(--danger-tint)] px-3 py-1.5 text-[12px] font-medium text-[var(--danger-text)]">
+                      <AlertTriangle size={13} aria-hidden="true" />
+                      <span>Last exit was caused by container OOM kill</span>
+                    </div>
+                  )}
                 </div>
-                <div className="mt-4 flex items-center justify-between border-t border-[var(--ring-subtle)] pt-3 text-[12px] text-[var(--text-muted)]">
-                  <span className="font-mono-tabular">
-                    JVM {srv.memory_mb} MB (Container {srv.container_memory_mb} MB)
-                  </span>
-                  <span>{srv.auto_sleep_enabled ? 'Auto-sleep on' : 'Always on'}</span>
+
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ring-subtle)] pt-3.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                      {address}
+                    </span>
+                    <CopyButton value={address} label="Copy address" compact />
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
+                      {srv.memory_mb} MB
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => onOpenServer(srv.id)}
+                      className="group/btn"
+                    >
+                      <span>Console</span>
+                      <ArrowRight
+                        size={14}
+                        aria-hidden="true"
+                        className="transition-transform duration-150 group-hover/btn:translate-x-0.5"
+                      />
+                    </Button>
+                  </div>
                 </div>
               </article>
             );
           })}
         </div>
       )}
+
+      <CreateServerDialog
+        open={createOpen}
+        existingPorts={servers.map((s) => s.port)}
+        onClose={() => setCreateOpen(false)}
+        onCreated={(srv) => {
+          setCreateOpen(false);
+          onOpenServer(srv.id);
+        }}
+      />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 export type ThemePreference = 'system' | 'light' | 'dark';
 
 const STORAGE_KEY = 'obsidiandeck-color-scheme';
+const THEME_EVENT = 'obsidiandeck-theme-change';
 
 export function getThemePreference(): ThemePreference {
   try {
@@ -36,6 +37,7 @@ export function applyThemePreference(pref: ThemePreference): void {
   } catch {
     // Ignore storage errors
   }
+  window.dispatchEvent(new CustomEvent(THEME_EVENT, { detail: pref }));
 }
 
 export function toggleThemeQuick(): ThemePreference {
@@ -49,19 +51,25 @@ export function toggleThemeQuick(): ThemePreference {
 }
 
 export function subscribeThemeSync(onChange: (pref: ThemePreference) => void): () => void {
+  const onSameTab = () => onChange(getThemePreference());
   const onStorage = (e: StorageEvent) => {
     if (e.key === STORAGE_KEY) {
       const next = getThemePreference();
-      applyThemePreference(next);
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) {
+        meta.setAttribute('content', next === 'system' ? 'light dark' : next);
+      }
       onChange(next);
     }
   };
   const mq = window.matchMedia('(prefers-color-scheme: dark)');
   const onMedia = () => onChange(getThemePreference());
 
+  window.addEventListener(THEME_EVENT, onSameTab);
   window.addEventListener('storage', onStorage);
   mq.addEventListener('change', onMedia);
   return () => {
+    window.removeEventListener(THEME_EVENT, onSameTab);
     window.removeEventListener('storage', onStorage);
     mq.removeEventListener('change', onMedia);
   };

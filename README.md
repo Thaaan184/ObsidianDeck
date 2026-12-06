@@ -23,7 +23,11 @@ Most self-hosted panels either require heavy multi-container stacks (PHP, Redis,
    chmod +x install.sh
    ./install.sh
    ```
-3. Open `http://<your-server-ip>:8080` in a browser and complete the initial Owner account setup wizard.
+3. Initialize your single root Owner account directly from the host shell (public web registration is disabled):
+   ```bash
+   docker exec -it obsidiandeck obsidiandeck-server create-owner --username admin --password "YourStrongPassword"
+   ```
+4. Open `http://<your-server-ip>:8080` in a browser and sign in.
 
 ### Manual `.env` Configuration
 ```bash

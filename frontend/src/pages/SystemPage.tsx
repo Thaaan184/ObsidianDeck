@@ -59,7 +59,7 @@ export function SystemPage({ currentUser, onHostUpdate }: SystemPageProps) {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[24px] font-bold tracking-[-0.025em] text-[var(--text-primary)]">
+          <h1 className="text-page-title text-[var(--text-primary)]">
             System & Diagnostics
           </h1>
           <p className="mt-1 text-[14px] text-[var(--text-muted)]">

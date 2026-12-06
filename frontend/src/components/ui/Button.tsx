@@ -12,13 +12,13 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<Variant, string> = {
   primary:
-    'bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] font-semibold shadow-[inset_0_1px_0_0_rgba(255,255,255,0.16)]',
+    'bg-[var(--accent)] text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] font-semibold shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2)]',
   secondary:
-    'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)] font-medium',
+    'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)] font-[550]',
   ghost:
-    'bg-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--tabs-bar-bg)] font-medium',
+    'bg-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--tabs-bar-bg)] font-[500]',
   danger:
-    'bg-[var(--danger-fill)] text-[var(--danger-ink)] hover:opacity-90 font-semibold',
+    'bg-[var(--danger-fill)] text-[var(--danger-ink)] hover:opacity-90 font-semibold shadow-[inset_0_1px_0_0_rgba(255,255,255,0.16)]',
 };
 
 const sizeClasses: Record<Size, string> = {

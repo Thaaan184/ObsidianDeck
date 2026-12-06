@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Copy, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
+import { CopyButton } from '../components/ui/CopyButton';
 import { FormField } from '../components/ui/FormField';
 import { SegmentedTabs } from '../components/ui/SegmentedTabs';
 import { StatusBadge } from '../components/ui/StatusBadge';
@@ -155,7 +156,7 @@ export function SettingsPage({ user, onUserUpdated }: SettingsPageProps) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[24px] font-bold tracking-[-0.025em] text-[var(--text-primary)]">
+        <h1 className="text-page-title text-[var(--text-primary)]">
           Account & Display Settings
         </h1>
         <p className="mt-1 text-[14px] text-[var(--text-muted)]">
@@ -274,14 +275,7 @@ export function SettingsPage({ user, onUserUpdated }: SettingsPageProps) {
                     <code className="font-mono-tabular truncate rounded bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--text-primary)]">
                       {enrollData.secret}
                     </code>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => void navigator.clipboard.writeText(enrollData.secret)}
-                      aria-label="Copy 2FA secret"
-                    >
-                      <Copy size={13} aria-hidden="true" />
-                    </Button>
+                    <CopyButton value={enrollData.secret} label="Copy 2FA secret" compact />
                   </div>
                 </div>
               </div>
@@ -323,14 +317,7 @@ export function SettingsPage({ user, onUserUpdated }: SettingsPageProps) {
                 ))}
               </div>
               <div className="mt-3">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void navigator.clipboard.writeText(recoveryCodes.join('\n'))}
-                >
-                  <Copy size={13} aria-hidden="true" />
-                  <span>Copy all codes</span>
-                </Button>
+                <CopyButton value={recoveryCodes.join('\n')} label="Copy all codes" />
               </div>
             </div>
           )}
