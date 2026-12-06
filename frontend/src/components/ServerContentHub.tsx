@@ -68,6 +68,8 @@ export function ServerContentHub({
 
   const jarInputRef = useRef<HTMLInputElement>(null);
   const mrpackInputRef = useRef<HTMLInputElement>(null);
+  const serverPackInputRef = useRef<HTMLInputElement>(null);
+  const [packUrl, setPackUrl] = useState('');
 
   const isVanilla = server.software === 'vanilla';
 
@@ -243,6 +245,50 @@ export function ServerContentHub({
     }
   };
 
+  const handleUploadServerPack = async (file: File) => {
+    setBusyKey('upload-serverpack');
+    setNotice(null);
+    try {
+      const res = await api.uploadServerPackZip(server.id, file);
+      setNotice({
+        tone: 'ok',
+        text: `Extracted ${res.report.files_extracted} file(s) and registered ${res.report.mods_registered} ${directory} JAR(s) from Server Pack.`,
+      });
+      await loadInstalled();
+    } catch (err) {
+      setNotice({
+        tone: 'err',
+        text: err instanceof ApiError ? err.message : 'Server pack extraction failed.',
+      });
+    } finally {
+      setBusyKey(null);
+      if (serverPackInputRef.current) serverPackInputRef.current.value = '';
+    }
+  };
+
+  const handleInstallPackUrl = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!packUrl.trim()) return;
+    setBusyKey('pack-url');
+    setNotice(null);
+    try {
+      const res = await api.installServerPackUrl(server.id, packUrl.trim());
+      setPackUrl('');
+      setNotice({
+        tone: 'ok',
+        text: `Imported Server Pack: ${res.report.files_extracted} files extracted, ${res.report.mods_registered} ${directory} registered.`,
+      });
+      await loadInstalled();
+    } catch (err) {
+      setNotice({
+        tone: 'err',
+        text: err instanceof ApiError ? err.message : 'Server pack URL import failed.',
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
     void runSearch(source, query);
@@ -339,6 +385,16 @@ export function ServerContentHub({
                 if (file) void handleUploadMrpack(file);
               }}
             />
+            <input
+              ref={serverPackInputRef}
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleUploadServerPack(file);
+              }}
+            />
             <Button
               variant="secondary"
               size="sm"
@@ -359,9 +415,45 @@ export function ServerContentHub({
               <FolderArchive size={14} aria-hidden="true" />
               <span>Import .mrpack</span>
             </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={busyKey === 'upload-serverpack'}
+              disabled={busyKey !== null}
+              onClick={() => serverPackInputRef.current?.click()}
+            >
+              <FolderArchive size={14} aria-hidden="true" />
+              <span>Server Pack .zip</span>
+            </Button>
           </div>
         )}
       </div>
+
+      {canManage && subTab === 'installed' && (
+        <form onSubmit={handleInstallPackUrl} className="flex flex-col gap-2 sm:flex-row">
+          <label htmlFor="serverpack-url-input" className="sr-only">
+            Import Server Pack from HTTPS ZIP URL
+          </label>
+          <input
+            id="serverpack-url-input"
+            type="url"
+            placeholder="Paste official CurseForge/CDN Server Pack .zip URL (https://...)"
+            value={packUrl}
+            onChange={(e) => setPackUrl(e.target.value)}
+            className="font-mono-tabular min-h-[44px] sm:min-h-[36px] flex-1 rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+          />
+          <Button
+            type="submit"
+            variant="secondary"
+            size="sm"
+            loading={busyKey === 'pack-url'}
+            disabled={!packUrl.trim() || busyKey !== null}
+          >
+            <Download size={14} aria-hidden="true" />
+            <span>Import URL</span>
+          </Button>
+        </form>
+      )}
 
       {subTab === 'installed' ? (
         loadingInstalled ? (

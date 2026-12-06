@@ -25,8 +25,8 @@ const SOFTWARE_OPTIONS: { id: ServerSoftware; name: string; tag: string; readyNo
   { id: 'vanilla', name: 'Vanilla', tag: 'Official', readyNow: true },
   { id: 'folia', name: 'Folia', tag: 'Multithread', readyNow: true },
   { id: 'velocity', name: 'Velocity', tag: 'Proxy', readyNow: true },
-  { id: 'neoforge', name: 'NeoForge', tag: 'M3', readyNow: false },
-  { id: 'forge', name: 'Forge', tag: 'M3', readyNow: false },
+  { id: 'forge', name: 'Forge', tag: 'Mods', readyNow: true },
+  { id: 'neoforge', name: 'NeoForge', tag: 'Mods', readyNow: true },
 ];
 
 export function CreateServerDialog({

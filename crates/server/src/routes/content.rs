@@ -9,7 +9,8 @@ use crate::auth::middleware::{extract_client_ip, AuthUser};
 use crate::auth::rbac::ServerPermission;
 use crate::error::{AppError, AppResult};
 use crate::minecraft::content::{
-    delete_content_file, install_content_from_source, install_geyser_crossplay, install_mrpack_bytes,
+    delete_content_file, extract_serverpack_zip, install_content_from_source,
+    install_geyser_crossplay, install_mrpack_bytes, install_serverpack_from_url,
     list_installed_content, save_uploaded_jar, search_content, toggle_content_file, ContentSource,
 };
 use crate::minecraft::versions::ServerSoftware;
@@ -33,6 +34,11 @@ pub fn router() -> Router<AppState> {
             "/mrpack",
             post(upload_mrpack).layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
         )
+        .route(
+            "/serverpack",
+            post(upload_serverpack).layer(DefaultBodyLimit::max(512 * 1024 * 1024)),
+        )
+        .route("/serverpack-url", post(import_serverpack_url))
 }
 
 async fn require_content_read(
@@ -295,6 +301,103 @@ async fn upload_jar(
             .await;
 
             return Ok(Json(serde_json::json!({ "item": item })));
+        }
+    }
+
+    Err(AppError::BadRequest("No 'file' field found in upload.".to_string()))
+}
+
+#[derive(Deserialize)]
+struct ServerPackUrlRequest {
+    url: String,
+}
+
+async fn import_serverpack_url(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(payload): Json<ServerPackUrlRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let (server, software) = require_content_manage(&state, &auth_user, &id).await?;
+    let server_dir = state.config.data_dir.join("servers").join(&server.id);
+    let report = install_serverpack_from_url(
+        state.catalog.client(),
+        &state.db,
+        &server.id,
+        &server_dir,
+        software,
+        &payload.url,
+    )
+    .await?;
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "servers.serverpack_imported",
+        Some("server"),
+        Some(&server.id),
+        Some(serde_json::json!({
+            "source": "url",
+            "files_extracted": report.files_extracted,
+            "mods_registered": report.mods_registered
+        })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "report": report })))
+}
+
+async fn upload_serverpack(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> AppResult<Json<serde_json::Value>> {
+    let (server, software) = require_content_manage(&state, &auth_user, &id).await?;
+    let server_dir = state.config.data_dir.join("servers").join(&server.id);
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Multipart upload failed: {e}")))?
+    {
+        if field.name() == Some("file") {
+            let file_name = field.file_name().unwrap_or("serverpack.zip").to_string();
+            if !file_name.to_ascii_lowercase().ends_with(".zip") {
+                return Err(AppError::BadRequest(
+                    "Upload a valid .zip server pack archive.".to_string(),
+                ));
+            }
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| AppError::BadRequest(format!("Failed reading .zip file: {e}")))?;
+
+            let report =
+                extract_serverpack_zip(&state.db, &server.id, &server_dir, software, &bytes).await?;
+
+            record_audit(
+                &state.db,
+                Some(&auth_user.id),
+                &auth_user.username,
+                "servers.serverpack_imported",
+                Some("server"),
+                Some(&server.id),
+                Some(serde_json::json!({
+                    "source": "upload",
+                    "file_name": file_name,
+                    "files_extracted": report.files_extracted,
+                    "mods_registered": report.mods_registered
+                })),
+                extract_client_ip(&headers).as_deref(),
+            )
+            .await;
+
+            return Ok(Json(serde_json::json!({ "report": report })));
         }
     }
 

@@ -31,6 +31,9 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/command", post(send_server_command))
         .route("/{id}/ws", get(server_console_ws))
         .nest("/{id}/content", crate::routes::content::router())
+        .nest("/{id}/files", crate::routes::files::router())
+        .nest("/{id}/properties", crate::routes::properties::router())
+        .nest("/{id}/players", crate::routes::players::router())
 }
 
 const SERVER_SELECT_COLS: &str =
@@ -566,6 +569,39 @@ async fn update_server_network(
     Ok(Json(serde_json::json!({ "server": updated })))
 }
 
+fn detect_modloader_target(server_dir: &std::path::Path) -> Option<String> {
+    for base in [
+        server_dir.join("libraries/net/minecraftforge/forge"),
+        server_dir.join("libraries/net/neoforged/neoforge"),
+    ] {
+        if let Ok(entries) = std::fs::read_dir(&base) {
+            for entry in entries.flatten() {
+                let args = entry.path().join("unix_args.txt");
+                if args.is_file()
+                    && let Ok(rel) = args.strip_prefix(server_dir)
+                {
+                    let unix_rel = rel.to_string_lossy().replace('\\', "/");
+                    return Some(format!("@{unix_rel}"));
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(server_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("forge-")
+                && name.ends_with(".jar")
+                && !name.contains("installer")
+            {
+                return Some(name);
+            }
+        }
+    }
+
+    None
+}
+
 async fn start_server_container(state: &AppState, server: &mut ServerRow) -> AppResult<()> {
     if let Some(ref old_cid) = server.container_id {
         let _ = state.runtime.remove_container(old_cid).await;
@@ -573,14 +609,74 @@ async fn start_server_container(state: &AppState, server: &mut ServerRow) -> App
 
     let software = ServerSoftware::parse(&server.software).unwrap_or(ServerSoftware::Paper);
     let preset = JvmPreset::parse(&server.jvm_preset).unwrap_or(JvmPreset::Aikar);
-    let cmd = build_jvm_command(
-        server.memory_mb,
-        server.java_version,
-        preset,
-        &server.custom_jvm_args,
-        &server.startup_jar,
-        software.is_proxy(),
-    );
+    let panel_server_dir = state.config.data_dir.join("servers").join(&server.id);
+
+    let detected_target = if matches!(software, ServerSoftware::Forge | ServerSoftware::Neoforge) {
+        detect_modloader_target(&panel_server_dir)
+    } else {
+        None
+    };
+
+    let cmd = if let Some(target) = detected_target {
+        build_jvm_command(
+            server.memory_mb,
+            server.java_version,
+            preset,
+            &server.custom_jvm_args,
+            &target,
+            software.is_proxy(),
+        )
+    } else if matches!(software, ServerSoftware::Forge | ServerSoftware::Neoforge)
+        && (server.startup_jar == "forge-installer.jar"
+            || server.startup_jar == "neoforge-installer.jar")
+    {
+        let mut base_cmd = build_jvm_command(
+            server.memory_mb,
+            server.java_version,
+            preset,
+            &server.custom_jvm_args,
+            "__MODLOADER_ARGS__",
+            software.is_proxy(),
+        );
+        // Strip trailing __MODLOADER_ARGS__ & nogui to reconstruct exec line dynamically after --installServer
+        if let Some(pos) = base_cmd.iter().position(|t| t == "__MODLOADER_ARGS__") {
+            base_cmd.remove(pos);
+        }
+        let installer = &server.startup_jar;
+        let jvm_prefix = base_cmd
+            .iter()
+            .filter(|t| *t != "nogui")
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let script = format!(
+            "set -e; \
+             ARGS=$(ls libraries/net/minecraftforge/forge/*/unix_args.txt libraries/net/neoforged/neoforge/*/unix_args.txt 2>/dev/null | head -n1 || true); \
+             if [ -z \"$ARGS\" ] && [ -f {installer} ]; then \
+               echo '[ObsidianDeck] Running {installer} --installServer (first boot)...'; \
+               java -jar {installer} --installServer; \
+               ARGS=$(ls libraries/net/minecraftforge/forge/*/unix_args.txt libraries/net/neoforged/neoforge/*/unix_args.txt 2>/dev/null | head -n1 || true); \
+             fi; \
+             if [ -n \"$ARGS\" ]; then \
+               exec {jvm_prefix} \"@$ARGS\" nogui; \
+             fi; \
+             LEGACY=$(ls forge-*.jar 2>/dev/null | grep -v installer | head -n1 || true); \
+             if [ -n \"$LEGACY\" ]; then \
+               exec {jvm_prefix} -jar \"$LEGACY\" nogui; \
+             fi; \
+             echo 'No Forge/NeoForge server entrypoint found after install.' >&2; exit 1"
+        );
+        vec!["sh".to_string(), "-c".to_string(), script]
+    } else {
+        build_jvm_command(
+            server.memory_mb,
+            server.java_version,
+            preset,
+            &server.custom_jvm_args,
+            &server.startup_jar,
+            software.is_proxy(),
+        )
+    };
 
     let host_dir = state
         .config

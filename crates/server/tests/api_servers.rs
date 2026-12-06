@@ -415,7 +415,98 @@ async fn server_lifecycle_oom_headroom_and_subuser_rbac() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    // 9. Stop and delete server with files
+    // 8b. Milestone 4 File Manager + server.properties + Player Manager (online kick + offline op/ban)
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/files/mkdir"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"path": "config/custom"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/servers/{server_id}/files/write"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"path": "config/custom/pack.toml", "content": "difficulty = 3\n"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/files/read?path=../../etc/passwd"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/servers/{server_id}/properties"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "updates": {
+                            "motd": "\u{00A7}4\u{00A7}lDIMARI AJE CUYY\n\u{00A7}7DeceasedCraft",
+                            "online-mode": "false",
+                            "pvp": "true"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let props_body = json_body(res).await;
+    assert_eq!(props_body["properties"]["online-mode"], "false");
+    assert_eq!(props_body["properties"]["pvp"], "true");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/players/action"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"action": "kick", "username": "Griefer99", "reason": "Test"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["dispatched_live"], true);
+
+    // 9. Stop, test offline player JSON updates, and delete server with files
     let res = app
         .clone()
         .oneshot(
@@ -432,6 +523,37 @@ async fn server_lifecycle_oom_headroom_and_subuser_rbac() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(json_body(res).await["server"]["status"], "stopped");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/players/action"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"action": "op", "username": "huthaaan"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["dispatched_live"], false);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/players"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["ops"][0]["name"], "huthaaan");
 
     let res = app
         .oneshot(

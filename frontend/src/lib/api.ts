@@ -205,6 +205,70 @@ export interface InstallContentReport {
   note: string | null;
 }
 
+export interface ServerPackExtractReport {
+  files_extracted: number;
+  mods_registered: number;
+  stripped_prefix: string | null;
+}
+
+export interface FileEntryItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+  modified_at: string | null;
+}
+
+export interface ServerPropertiesData {
+  exists: boolean;
+  properties: Record<string, string>;
+  raw?: string;
+}
+
+export interface PlayerOpEntry {
+  uuid: string;
+  name: string;
+  level: number;
+  bypassesPlayerLimit: boolean;
+}
+
+export interface PlayerWhitelistEntry {
+  uuid: string;
+  name: string;
+}
+
+export interface PlayerBanEntry {
+  uuid: string;
+  name: string;
+  created: string;
+  source: string;
+  expires: string;
+  reason: string;
+}
+
+export interface KnownPlayerEntry {
+  uuid: string;
+  name: string;
+  expiresOn?: string;
+}
+
+export interface PlayersDirectoryResponse {
+  online: boolean;
+  ops: PlayerOpEntry[];
+  whitelist: PlayerWhitelistEntry[];
+  banned: PlayerBanEntry[];
+  known: KnownPlayerEntry[];
+}
+
+export type PlayerActionKind =
+  | 'op'
+  | 'deop'
+  | 'whitelist_add'
+  | 'whitelist_remove'
+  | 'ban'
+  | 'pardon'
+  | 'kick';
+
 export interface AuditLogEntry {
   id: number;
   actor_user_id: string | null;
@@ -455,6 +519,72 @@ export const api = {
     uploadMultipart<{ item: InstalledContentItem }>(`/servers/${serverId}/content/upload`, file),
   uploadMrpack: (serverId: string, file: File) =>
     uploadMultipart<InstallContentReport>(`/servers/${serverId}/content/mrpack`, file),
+  uploadServerPackZip: (serverId: string, file: File) =>
+    uploadMultipart<{ report: ServerPackExtractReport }>(`/servers/${serverId}/content/serverpack`, file),
+  installServerPackUrl: (serverId: string, url: string) =>
+    request<{ report: ServerPackExtractReport }>(`/servers/${serverId}/content/serverpack-url`, {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+  listFiles: (serverId: string, path = '') =>
+    request<{ path: string; entries: FileEntryItem[] }>(
+      `/servers/${serverId}/files?path=${encodeURIComponent(path)}`,
+    ),
+  readFile: (serverId: string, path: string) =>
+    request<{ path: string; content: string; size_bytes: number }>(
+      `/servers/${serverId}/files/read?path=${encodeURIComponent(path)}`,
+    ),
+  writeFile: (serverId: string, path: string, content: string) =>
+    request<{ path: string; size_bytes: number }>(`/servers/${serverId}/files/write`, {
+      method: 'PUT',
+      body: JSON.stringify({ path, content }),
+    }),
+  mkdir: (serverId: string, path: string) =>
+    request<{ path: string }>(`/servers/${serverId}/files/mkdir`, {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+  renameFile: (serverId: string, from: string, to: string) =>
+    request<{ from: string; to: string }>(`/servers/${serverId}/files/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ from, to }),
+    }),
+  deleteFile: (serverId: string, path: string) =>
+    request<{ ok: boolean }>(`/servers/${serverId}/files?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
+  uploadFile: (serverId: string, path: string, file: File) =>
+    uploadMultipart<{ path: string; size_bytes: number }>(
+      `/servers/${serverId}/files/upload?path=${encodeURIComponent(path)}`,
+      file,
+    ),
+  extractZip: (serverId: string, path: string, targetDir = '') =>
+    request<{ extracted_files: number }>(`/servers/${serverId}/files/extract`, {
+      method: 'POST',
+      body: JSON.stringify({ path, target_dir: targetDir }),
+    }),
+  downloadFileUrl: (serverId: string, path: string) =>
+    `/api/v1/servers/${serverId}/files/download?path=${encodeURIComponent(path)}`,
+  getProperties: (serverId: string) =>
+    request<ServerPropertiesData>(`/servers/${serverId}/properties`),
+  updateProperties: (serverId: string, updates: Record<string, string>) =>
+    request<ServerPropertiesData>(`/servers/${serverId}/properties`, {
+      method: 'PUT',
+      body: JSON.stringify({ updates }),
+    }),
+  getPlayers: (serverId: string) =>
+    request<PlayersDirectoryResponse>(`/servers/${serverId}/players`),
+  playerAction: (
+    serverId: string,
+    payload: { action: PlayerActionKind; username: string; reason?: string },
+  ) =>
+    request<{ ok: boolean; dispatched_live: boolean; action: string; username: string }>(
+      `/servers/${serverId}/players/action`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   hostTelemetry: (passive = false) =>
     request<{ host: HostTelemetry }>('/system/host', { passive }),
   auditLogs: (limit = 50) => request<{ logs: AuditLogEntry[] }>(`/system/audit?limit=${limit}`),

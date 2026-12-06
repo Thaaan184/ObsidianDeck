@@ -11,6 +11,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ServerContentHub } from '../components/ServerContentHub';
+import { ServerFileManager } from '../components/ServerFileManager';
+import { ServerPlayersManager } from '../components/ServerPlayersManager';
+import { ServerPropertiesEditor } from '../components/ServerPropertiesEditor';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
 import { Dialog } from '../components/ui/Dialog';
@@ -43,7 +46,7 @@ interface ServerDetailPageProps {
   onDeleted: () => void;
 }
 
-type WorkspaceTab = 'console' | 'content' | 'network';
+type WorkspaceTab = 'console' | 'content' | 'files' | 'properties' | 'players' | 'network';
 type LogFilter = 'all' | 'warn' | 'error';
 
 const MAX_LOG_LINES = 2000;
@@ -213,6 +216,10 @@ export function ServerDetailPage({
   const canPower = perms.includes('power.control');
   const canWriteConsole = perms.includes('console.write');
   const canManageMods = perms.includes('mods.manage');
+  const canReadFiles = perms.includes('files.read') || perms.includes('files.write');
+  const canWriteFiles = perms.includes('files.write');
+  const canEditConfig = perms.includes('config.edit');
+  const canManagePlayers = perms.includes('players.manage');
   const canEditNetwork = perms.includes('config.edit') || perms.includes('startup.edit');
   const canDelete = hasGlobalPerm(currentUser, 'servers.delete');
   const isOwner = currentUser.role === 'owner';
@@ -425,7 +432,7 @@ export function ServerDetailPage({
       )}
 
       {/* Workspace Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="max-w-full overflow-x-auto pb-1">
         <SegmentedTabs
           ariaLabel="Server workspace sections"
           value={workspaceTab}
@@ -433,6 +440,9 @@ export function ServerDetailPage({
           items={[
             { id: 'console', label: 'Console' },
             { id: 'content', label: 'Mods & Plugins' },
+            ...(canReadFiles ? [{ id: 'files' as const, label: 'Files' }] : []),
+            { id: 'properties', label: 'Properties' },
+            { id: 'players', label: 'Players' },
             { id: 'network', label: 'Network' },
           ]}
         />
@@ -641,6 +651,16 @@ export function ServerDetailPage({
           canManage={canManageMods}
           onServerUpdated={() => loadDetail(true)}
         />
+      ) : workspaceTab === 'files' ? (
+        <ServerFileManager serverId={server.id} canWrite={canWriteFiles} />
+      ) : workspaceTab === 'properties' ? (
+        <ServerPropertiesEditor
+          serverId={server.id}
+          serverName={server.name}
+          canEdit={canEditConfig}
+        />
+      ) : workspaceTab === 'players' ? (
+        <ServerPlayersManager serverId={server.id} canManage={canManagePlayers} />
       ) : (
         <section className="surface-card p-5 sm:p-6">
           <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">

@@ -193,8 +193,12 @@ pub fn build_jvm_command(
         cmd.push(token.to_string());
     }
 
-    cmd.push("-jar".to_string());
-    cmd.push(startup_jar.to_string());
+    if startup_jar.starts_with('@') {
+        cmd.push(startup_jar.to_string());
+    } else {
+        cmd.push("-jar".to_string());
+        cmd.push(startup_jar.to_string());
+    }
     if !is_proxy {
         cmd.push("nogui".to_string());
     }
@@ -242,5 +246,17 @@ mod tests {
 
         let proxy = build_jvm_command(512, 21, JvmPreset::Minimal, "", "server.jar", true);
         assert!(!proxy.contains(&"nogui".to_string()));
+
+        let forge_args = build_jvm_command(
+            10240,
+            17,
+            JvmPreset::Aikar,
+            "",
+            "@libraries/net/minecraftforge/forge/1.18.2-40.2.4/unix_args.txt",
+            false,
+        );
+        assert!(!forge_args.contains(&"-jar".to_string()));
+        assert!(forge_args.contains(&"@libraries/net/minecraftforge/forge/1.18.2-40.2.4/unix_args.txt".to_string()));
+        assert_eq!(forge_args.last().map(String::as_str), Some("nogui"));
     }
 }

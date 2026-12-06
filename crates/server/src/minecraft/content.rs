@@ -1723,6 +1723,149 @@ pub async fn install_mrpack_bytes(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerPackExtractReport {
+    pub files_extracted: usize,
+    pub mods_registered: usize,
+    pub stripped_prefix: Option<String>,
+}
+
+pub async fn install_serverpack_from_url(
+    client: &Client,
+    pool: &SqlitePool,
+    server_id: &str,
+    server_dir: &Path,
+    software: ServerSoftware,
+    raw_url: &str,
+) -> AppResult<ServerPackExtractReport> {
+    let url = raw_url.trim();
+    if !url.starts_with("https://") {
+        return Err(AppError::BadRequest(
+            "Server pack URL must begin with https://.".to_string(),
+        ));
+    }
+    let bytes = download_bytes(client, url).await?;
+    extract_serverpack_zip(pool, server_id, server_dir, software, &bytes).await
+}
+
+pub async fn extract_serverpack_zip(
+    pool: &SqlitePool,
+    server_id: &str,
+    server_dir: &Path,
+    software: ServerSoftware,
+    zip_bytes: &[u8],
+) -> AppResult<ServerPackExtractReport> {
+    verify_jar_magic(zip_bytes)?;
+    let (content_dir, content_type) = content_target_for_software(software)?;
+
+    let (stripped_prefix, extracted_entries) = {
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
+            .map_err(|e| AppError::BadRequest(format!("Invalid .zip archive: {e}")))?;
+
+        let mut top_dirs = HashSet::new();
+        let mut has_root_file = false;
+        for i in 0..archive.len() {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| AppError::BadRequest(format!("Failed reading zip entry: {e}")))?;
+            let clean = entry.name().trim_start_matches('/').trim_end_matches('/');
+            if clean.is_empty() {
+                continue;
+            }
+            if let Some((first, _)) = clean.split_once('/') {
+                top_dirs.insert(first.to_string());
+            } else if !entry.is_dir() {
+                has_root_file = true;
+            } else {
+                top_dirs.insert(clean.to_string());
+            }
+        }
+
+        let common_prefix = if !has_root_file && top_dirs.len() == 1 {
+            top_dirs.into_iter().next()
+        } else {
+            None
+        };
+
+        let mut files = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| AppError::BadRequest(format!("Failed reading zip entry: {e}")))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let raw_name = entry.name().trim_start_matches('/').to_string();
+            let rel = if let Some(ref pfx) = common_prefix {
+                raw_name
+                    .strip_prefix(&format!("{pfx}/"))
+                    .unwrap_or(&raw_name)
+                    .to_string()
+            } else {
+                raw_name
+            };
+            if rel.is_empty() || rel.eq_ignore_ascii_case("eula.txt") {
+                continue;
+            }
+            let _ = safe_join_relative(server_dir, &rel)?;
+            let mut buf = Vec::new();
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| AppError::BadRequest(format!("Failed extracting '{rel}': {e}")))?;
+            files.push((rel, buf));
+        }
+        (common_prefix, files)
+    };
+
+    tokio::fs::create_dir_all(server_dir)
+        .await
+        .map_err(|e| AppError::Internal(format!("failed creating server directory: {e}")))?;
+
+    let mut files_extracted = 0usize;
+    let mut mods_registered = 0usize;
+    let jar_prefix = format!("{content_dir}/");
+
+    for (rel, data) in extracted_entries {
+        let dest = safe_join_relative(server_dir, &rel)?;
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AppError::Internal(format!("failed creating parent dir: {e}")))?;
+        }
+        tokio::fs::write(&dest, &data)
+            .await
+            .map_err(|e| AppError::Internal(format!("failed writing '{rel}': {e}")))?;
+        files_extracted += 1;
+
+        if rel.starts_with(&jar_prefix)
+            && rel.ends_with(".jar")
+            && let Some(fname) = Path::new(&rel).file_name().and_then(|s| s.to_str())
+            && let Ok(clean_name) = sanitize_filename(fname)
+        {
+            let display = clean_name.trim_end_matches(".jar").to_string();
+            let _ = upsert_installed_row(
+                pool,
+                server_id,
+                "serverpack",
+                None,
+                None,
+                &display,
+                &clean_name,
+                content_type,
+                true,
+            )
+            .await;
+            mods_registered += 1;
+        }
+    }
+
+    Ok(ServerPackExtractReport {
+        files_extracted,
+        mods_registered,
+        stripped_prefix,
+    })
+}
+
 async fn download_bytes(client: &Client, url: &str) -> AppResult<Vec<u8>> {
     let resp = client
         .get(url)

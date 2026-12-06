@@ -109,12 +109,97 @@ impl MinecraftCatalog {
             ServerSoftware::Vanilla => self.resolve_vanilla_download(mc_version).await,
             ServerSoftware::Fabric => self.resolve_fabric_download(mc_version).await,
             ServerSoftware::Quilt => Err(AppError::BadRequest(
-                "Quilt requires installer execution; use Paper, Purpur, Fabric, Vanilla, or Velocity for instant JAR provisioning.".to_string(),
+                "Quilt requires manual installer execution; use Forge, NeoForge, Fabric, Paper, Purpur, Vanilla, or Velocity for instant provisioning.".to_string(),
             )),
-            ServerSoftware::Neoforge | ServerSoftware::Forge => Err(AppError::BadRequest(
-                "Forge and NeoForge installers will be automated in the upcoming modpack installer update; use Fabric, Paper, Purpur, Vanilla, or Velocity right now.".to_string(),
-            )),
+            ServerSoftware::Forge => self.resolve_forge_download(mc_version).await,
+            ServerSoftware::Neoforge => self.resolve_neoforge_download(mc_version).await,
         }
+    }
+
+    async fn resolve_forge_download(&self, mc_version: &str) -> AppResult<ResolvedDownload> {
+        #[derive(Deserialize)]
+        struct ForgePromos {
+            promos: HashMap<String, String>,
+        }
+
+        let res = self
+            .client
+            .get("https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Forge promotions request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| AppError::Internal(format!("Forge promotions error: {e}")))?
+            .json::<ForgePromos>()
+            .await
+            .map_err(|e| AppError::Internal(format!("Forge promotions parse error: {e}")))?;
+
+        let rec_key = format!("{mc_version}-recommended");
+        let lat_key = format!("{mc_version}-latest");
+        let forge_ver = res
+            .promos
+            .get(&rec_key)
+            .or_else(|| res.promos.get(&lat_key))
+            .ok_or_else(|| {
+                AppError::BadRequest(format!(
+                    "No Forge release found for Minecraft {mc_version}."
+                ))
+            })?
+            .clone();
+
+        let full_ver = format!("{mc_version}-{forge_ver}");
+        Ok(ResolvedDownload {
+            download_url: format!(
+                "https://maven.minecraftforge.net/net/minecraftforge/forge/{full_ver}/forge-{full_ver}-installer.jar"
+            ),
+            loader_version: Some(forge_ver),
+            startup_jar: "forge-installer.jar".to_string(),
+        })
+    }
+
+    async fn resolve_neoforge_download(&self, mc_version: &str) -> AppResult<ResolvedDownload> {
+        #[derive(Deserialize)]
+        struct NeoVersions {
+            versions: Vec<String>,
+        }
+
+        let Some((_, minor, patch)) = crate::minecraft::versions::parse_mc_semver(mc_version) else {
+            return Err(AppError::BadRequest(format!(
+                "Unsupported Minecraft version '{mc_version}' for NeoForge."
+            )));
+        };
+        let prefix = format!("{minor}.{patch}.");
+
+        let res = self
+            .client
+            .get("https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge")
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("NeoForge metadata request failed: {e}")))?
+            .error_for_status()
+            .map_err(|e| AppError::Internal(format!("NeoForge metadata error: {e}")))?
+            .json::<NeoVersions>()
+            .await
+            .map_err(|e| AppError::Internal(format!("NeoForge metadata parse error: {e}")))?;
+
+        let neo_ver = res
+            .versions
+            .iter()
+            .rev()
+            .find(|v| v.starts_with(&prefix) && !v.contains("beta"))
+            .or_else(|| res.versions.iter().rev().find(|v| v.starts_with(&prefix)))
+            .ok_or_else(|| {
+                AppError::BadRequest(format!("No NeoForge release found for Minecraft {mc_version}."))
+            })?
+            .clone();
+
+        Ok(ResolvedDownload {
+            download_url: format!(
+                "https://maven.neoforged.net/releases/net/neoforged/neoforge/{neo_ver}/neoforge-{neo_ver}-installer.jar"
+            ),
+            loader_version: Some(neo_ver),
+            startup_jar: "neoforge-installer.jar".to_string(),
+        })
     }
 
     async fn fetch_papermc_project(
@@ -449,7 +534,7 @@ impl MinecraftCatalog {
         Ok(SoftwareCatalogResponse {
             software: ServerSoftware::Neoforge,
             versions,
-            note: Some("NeoForge installer execution is scheduled for Milestone 3 modpack support.".to_string()),
+            note: Some("NeoForge runs its official installer automatically on first start.".to_string()),
         })
     }
 
@@ -465,7 +550,7 @@ impl MinecraftCatalog {
         Ok(SoftwareCatalogResponse {
             software: ServerSoftware::Forge,
             versions,
-            note: Some("Forge installer execution is scheduled for Milestone 3 modpack support.".to_string()),
+            note: Some("Forge runs its official installer automatically on first start.".to_string()),
         })
     }
 }
