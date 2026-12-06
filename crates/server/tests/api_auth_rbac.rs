@@ -6,12 +6,13 @@ use std::sync::Arc;
 use tempfile::tempdir;
 use tower::ServiceExt;
 
+use obsidiandeck_server::auth::owner::create_owner_account;
 use obsidiandeck_server::config::AppConfig;
 use obsidiandeck_server::db::init_pool;
 use obsidiandeck_server::runtime::mock::MockRuntime;
 use obsidiandeck_server::{build_app, AppState};
 
-async fn test_app() -> (axum::Router, tempfile::TempDir) {
+async fn test_app() -> (axum::Router, sqlx::SqlitePool, tempfile::TempDir) {
     let dir = tempdir().expect("tempdir");
     let config = AppConfig {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
@@ -22,8 +23,8 @@ async fn test_app() -> (axum::Router, tempfile::TempDir) {
         allow_mock_runtime: true,
     };
     let pool = init_pool(&config.db_path()).await.expect("db");
-    let state = AppState::new(config, pool, Arc::new(MockRuntime));
-    (build_app(state), dir)
+    let state = AppState::new(config, pool.clone(), Arc::new(MockRuntime::default()));
+    (build_app(state), pool, dir)
 }
 
 async fn json_body(res: axum::response::Response) -> Value {
@@ -44,7 +45,7 @@ fn extract_cookie(res: &axum::response::Response) -> String {
 
 #[tokio::test]
 async fn full_auth_rbac_and_csrf_flow() {
-    let (app, _dir) = test_app().await;
+    let (app, pool, _dir) = test_app().await;
 
     // 1. Fresh panel reports initialized = false
     let res = app
@@ -56,43 +57,7 @@ async fn full_auth_rbac_and_csrf_flow() {
     let body = json_body(res).await;
     assert_eq!(body["initialized"], false);
 
-    // 2. Setup without CSRF header is rejected
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/setup")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({"username": "admin", "password": "obsidian-owner-123"}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-    // 3. Setup Owner succeeds and sets session cookie
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/v1/auth/setup")
-                .header(header::CONTENT_TYPE, "application/json")
-                .header("x-requested-with", "ObsidianDeck")
-                .body(Body::from(
-                    json!({"username": "admin", "email": "admin@obsidiandeck.local", "password": "obsidian-owner-123"}).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
-    let owner_cookie = extract_cookie(&res);
-
-    // 4. Second setup attempt returns 409 Conflict
+    // 2. Public /api/v1/auth/setup endpoint must not exist (404)
     let res = app
         .clone()
         .oneshot(
@@ -108,7 +73,57 @@ async fn full_auth_rbac_and_csrf_flow() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // 3. Provision Owner via host CLI domain helper and verify second CLI attempt conflicts
+    create_owner_account(
+        &pool,
+        "admin",
+        Some("admin@obsidiandeck.local".to_string()),
+        "obsidian-owner-123",
+    )
+    .await
+    .expect("create_owner_account");
+    assert!(
+        create_owner_account(&pool, "hijack", None, "obsidian-owner-123")
+            .await
+            .is_err()
+    );
+
+    // 4. Login without CSRF header is rejected, then login with CSRF succeeds
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"username": "admin", "password": "obsidian-owner-123"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({"username": "admin", "password": "obsidian-owner-123"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let owner_cookie = extract_cookie(&res);
 
     // 5. Owner creates a Sub-Admin with users.manage and servers.create
     let res = app
@@ -284,14 +299,18 @@ async fn full_auth_rbac_and_csrf_flow() {
 
 #[tokio::test]
 async fn totp_two_fa_login_and_single_use_recovery_code_flow() {
-    let (app, _dir) = test_app().await;
+    let (app, pool, _dir) = test_app().await;
+
+    create_owner_account(&pool, "owner2fa", None, "obsidian-owner-2fa")
+        .await
+        .expect("create_owner_account");
 
     let res = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/auth/setup")
+                .uri("/api/v1/auth/login")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header("x-requested-with", "ObsidianDeck")
                 .body(Body::from(
@@ -301,7 +320,7 @@ async fn totp_two_fa_login_and_single_use_recovery_code_flow() {
         )
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(res.status(), StatusCode::OK);
     let cookie = extract_cookie(&res);
 
     let res = app

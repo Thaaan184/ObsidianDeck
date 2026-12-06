@@ -2,6 +2,7 @@ use async_trait::async_trait;
 
 use crate::runtime::{ContainerRuntime, DockerHealthInfo, ManagedContainerSummary};
 
+#[derive(Default)]
 pub struct MockRuntime;
 
 #[async_trait]
