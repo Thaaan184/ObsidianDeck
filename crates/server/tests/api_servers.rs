@@ -556,6 +556,7 @@ async fn server_lifecycle_oom_headroom_and_subuser_rbac() {
     assert_eq!(json_body(res).await["ops"][0]["name"], "huthaaan");
 
     let res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("DELETE")
@@ -569,4 +570,233 @@ async fn server_lifecycle_oom_headroom_and_subuser_rbac() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert!(!dir.path().join("servers").join(&server_id).exists());
+}
+
+#[tokio::test]
+async fn m5_backups_crash_analyzer_and_settings_flow() {
+    let (app, pool, dir) = test_app().await;
+
+    create_owner_account(&pool, "huthaaan", None, "StrongPassword123!")
+        .await
+        .expect("owner");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "username": "huthaaan",
+                        "password": "StrongPassword123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let owner_cookie = extract_cookie(&res);
+
+    // 1. Create a Paper server
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/servers")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "name": "M5 Test Realm",
+                        "software": "paper",
+                        "mc_version": "1.21.4",
+                        "memory_mb": 2048,
+                        "port": 25577,
+                        "jvm_preset": "aikar",
+                        "custom_jvm_args": "",
+                        "eula_accepted": true,
+                        "start_after_create": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let server_id = json_body(res).await["server"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Seed world data & crash report on disk
+    let srv_dir = dir.path().join("servers").join(&server_id);
+    std::fs::create_dir_all(srv_dir.join("world")).unwrap();
+    std::fs::write(srv_dir.join("world/level.dat"), b"GOOD_WORLD_STATE").unwrap();
+    std::fs::create_dir_all(srv_dir.join("crash-reports")).unwrap();
+    std::fs::write(
+        srv_dir.join("crash-reports/crash-2026-test.txt"),
+        "java.lang.OutOfMemoryError: Java heap space\nConnecting IP 203.0.113.45",
+    )
+    .unwrap();
+
+    // 2. Create zstd backup & verify listing + download
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/backups"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"name": "Pre-Update Snapshot", "upload_to_s3": false}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let created_backup = json_body(res).await;
+    let backup_id = created_backup["backup"]["id"].as_str().unwrap().to_string();
+    assert_eq!(created_backup["backup"]["storage_backend"], "local");
+    assert!(created_backup["backup"]["size_bytes"].as_i64().unwrap() > 0);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/backups/{backup_id}/download"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Corrupt world, then 1-click restore and verify original file returns
+    std::fs::write(srv_dir.join("world/level.dat"), b"DESTROYED").unwrap();
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/backups/{backup_id}/restore"))
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read(srv_dir.join("world/level.dat")).unwrap(),
+        b"GOOD_WORLD_STATE"
+    );
+
+    // 3. Update backup schedule
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/servers/{server_id}/backups/schedule"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "enabled": true,
+                        "interval_minutes": 180,
+                        "retention_count": 7,
+                        "upload_to_s3": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let sched = json_body(res).await;
+    assert_eq!(sched["schedule"]["enabled"], true);
+    assert_eq!(sched["schedule"]["retention_count"], 7);
+
+    // 4. Crash Analyzer detects OutOfMemoryError and redacts IP
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/crash"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let analysis = json_body(res).await["analysis"].clone();
+    assert_eq!(analysis["diagnoses"][0]["code"], "JVM_OUT_OF_MEMORY");
+    assert!(
+        analysis["shareable_log_preview"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED_IP]")
+    );
+
+    // 5. Delete backup + check Settings Discord/S3 roundtrip
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/servers/{server_id}/backups/{backup_id}"))
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/system/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_panel_url": "https://panel.rawr.my.id",
+                        "public_java_address": "play.rawr.my.id",
+                        "public_bedrock_address": "bedrock.rawr.my.id:19132",
+                        "session_idle_timeout_minutes": 45,
+                        "s3_endpoint": "https://r2.example.com",
+                        "s3_bucket": "obsidiandeck-backups",
+                        "s3_region": "auto",
+                        "s3_access_key": "R2ACCESS",
+                        "s3_secret_key": "R2SECRET"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let settings_res = json_body(res).await;
+    assert_eq!(settings_res["settings"]["s3_configured"], true);
+    assert_eq!(settings_res["endpoints"]["public_java_address"], "play.rawr.my.id");
 }

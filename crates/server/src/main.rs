@@ -42,6 +42,7 @@ async fn main() {
 
     let bind_addr = config.bind_addr;
     let state = AppState::new(config, pool, runtime);
+    obsidiandeck_server::minecraft::backups::spawn_backup_scheduler(state.clone());
     let app = build_app(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)

@@ -1,5 +1,7 @@
 pub mod auth;
+pub mod backups;
 pub mod content;
+pub mod crash;
 pub mod files;
 pub mod players;
 pub mod properties;

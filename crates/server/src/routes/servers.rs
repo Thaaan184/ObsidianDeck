@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
+use crate::alerts::{notify_panel_event, AlertLevel};
 use crate::audit::record_audit;
 use crate::auth::middleware::{extract_client_ip, AuthUser};
 use crate::auth::rbac::{has_global_permission, GlobalPermission, Role, ServerPermission};
@@ -34,6 +35,8 @@ pub fn router() -> Router<AppState> {
         .nest("/{id}/files", crate::routes::files::router())
         .nest("/{id}/properties", crate::routes::properties::router())
         .nest("/{id}/players", crate::routes::players::router())
+        .nest("/{id}/backups", crate::routes::backups::router())
+        .nest("/{id}/crash", crate::routes::crash::router())
 }
 
 const SERVER_SELECT_COLS: &str =
@@ -188,6 +191,11 @@ async fn sync_server_runtime_status(state: &AppState, server: &mut ServerRow) {
             || rt.oom_killed != server.last_oom_killed
             || rt.exit_code != server.last_exit_code
         {
+            let was_running = matches!(server.status.as_str(), "online" | "starting");
+            let unexpected_exit = was_running
+                && next_status == "stopped"
+                && (rt.oom_killed || matches!(rt.exit_code, Some(code) if code != 0));
+
             server.status = next_status.clone();
             server.last_oom_killed = rt.oom_killed;
             server.last_exit_code = rt.exit_code;
@@ -201,6 +209,24 @@ async fn sync_server_runtime_status(state: &AppState, server: &mut ServerRow) {
             .bind(&server.id)
             .execute(&state.db)
             .await;
+
+            if unexpected_exit {
+                let reason = if rt.oom_killed {
+                    "Container killed by OOM Killer".to_string()
+                } else {
+                    format!("Exit code {}", rt.exit_code.unwrap_or(-1))
+                };
+                notify_panel_event(
+                    state,
+                    AlertLevel::Critical,
+                    format!("Server Crash / Unexpected Exit: {}", server.name),
+                    "Server exited unexpectedly while running. Open Crash Analyzer for diagnostics.",
+                    vec![
+                        ("Reason", reason, true),
+                        ("OOMKilled", rt.oom_killed.to_string(), true),
+                    ],
+                );
+            }
         }
     }
 }
@@ -732,6 +758,13 @@ async fn power_server(
     let action_name = match payload.action {
         PowerAction::Start => {
             start_server_container(&state, &mut server).await?;
+            notify_panel_event(
+                &state,
+                AlertLevel::Success,
+                format!("Server Started: {}", server.name),
+                format!("Started by `{}`.", auth_user.username),
+                vec![("Software", server.software.clone(), true), ("MC Version", server.mc_version.clone(), true)],
+            );
             "servers.power_start"
         }
         PowerAction::Stop => {
@@ -744,6 +777,13 @@ async fn power_server(
                 .bind(&server.id)
                 .execute(&state.db)
                 .await?;
+            notify_panel_event(
+                &state,
+                AlertLevel::Info,
+                format!("Server Stopped: {}", server.name),
+                format!("Gracefully stopped by `{}`.", auth_user.username),
+                vec![],
+            );
             "servers.power_stop"
         }
         PowerAction::Restart => {
@@ -751,6 +791,13 @@ async fn power_server(
                 let _ = state.runtime.stop_server(cid).await;
             }
             start_server_container(&state, &mut server).await?;
+            notify_panel_event(
+                &state,
+                AlertLevel::Info,
+                format!("Server Restarted: {}", server.name),
+                format!("Restarted by `{}`.", auth_user.username),
+                vec![],
+            );
             "servers.power_restart"
         }
         PowerAction::Kill => {
@@ -763,6 +810,13 @@ async fn power_server(
                 .bind(&server.id)
                 .execute(&state.db)
                 .await?;
+            notify_panel_event(
+                &state,
+                AlertLevel::Warning,
+                format!("Server Force-Killed: {}", server.name),
+                format!("Killed by `{}`.", auth_user.username),
+                vec![],
+            );
             "servers.power_kill"
         }
     };

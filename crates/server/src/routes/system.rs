@@ -1,9 +1,10 @@
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::alerts::{send_discord_alert, validate_discord_webhook_url, AlertLevel};
 use crate::audit::record_audit;
 use crate::auth::middleware::{extract_client_ip, AuthUser};
 use crate::auth::rbac::{has_global_permission, GlobalPermission, Role};
@@ -19,6 +20,7 @@ pub fn router() -> Router<AppState> {
         .route("/audit", get(list_audit_logs))
         .route("/endpoints", get(get_public_endpoints))
         .route("/settings", get(get_panel_settings).put(update_panel_settings))
+        .route("/alerts/test", post(test_discord_alert))
 }
 
 async fn health(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
@@ -104,6 +106,23 @@ async fn get_public_endpoints(
     })))
 }
 
+fn serialize_settings_view(settings: &PanelSettings) -> serde_json::Value {
+    serde_json::json!({
+        "public_panel_url": settings.public_panel_url,
+        "public_java_address": settings.public_java_address,
+        "public_bedrock_address": settings.public_bedrock_address,
+        "session_idle_timeout_minutes": settings.session_idle_timeout_minutes,
+        "has_curseforge_api_key": settings.curseforge_api_key.as_ref().is_some_and(|k| !k.is_empty()),
+        "has_discord_webhook": settings.discord_webhook_url.as_ref().is_some_and(|k| !k.is_empty()),
+        "s3_endpoint": settings.s3_endpoint,
+        "s3_bucket": settings.s3_bucket,
+        "s3_region": settings.s3_region,
+        "s3_access_key": settings.s3_access_key,
+        "has_s3_secret_key": settings.s3_secret_key.as_ref().is_some_and(|k| !k.is_empty()),
+        "s3_configured": settings.s3_configured(),
+    })
+}
+
 async fn get_panel_settings(
     State(state): State<AppState>,
     auth_user: AuthUser,
@@ -116,13 +135,7 @@ async fn get_panel_settings(
 
     let settings = load_panel_settings(&state.db, &state.config).await;
     Ok(Json(serde_json::json!({
-        "settings": {
-            "public_panel_url": settings.public_panel_url,
-            "public_java_address": settings.public_java_address,
-            "public_bedrock_address": settings.public_bedrock_address,
-            "session_idle_timeout_minutes": settings.session_idle_timeout_minutes,
-            "has_curseforge_api_key": settings.curseforge_api_key.as_ref().is_some_and(|k| !k.is_empty())
-        }
+        "settings": serialize_settings_view(&settings)
     })))
 }
 
@@ -133,6 +146,26 @@ struct UpdatePanelSettingsRequest {
     public_bedrock_address: String,
     session_idle_timeout_minutes: i64,
     curseforge_api_key: Option<String>,
+    discord_webhook_url: Option<String>,
+    s3_endpoint: Option<String>,
+    s3_bucket: Option<String>,
+    s3_region: Option<String>,
+    s3_access_key: Option<String>,
+    s3_secret_key: Option<String>,
+}
+
+fn merge_optional_secret(incoming: Option<String>, existing: Option<String>) -> Option<String> {
+    match incoming {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+        None => existing,
+    }
 }
 
 async fn update_panel_settings(
@@ -154,17 +187,13 @@ async fn update_panel_settings(
     }
 
     let current = load_panel_settings(&state.db, &state.config).await;
-    let next_cf_key = match payload.curseforge_api_key {
-        Some(raw) => {
-            let trimmed = raw.trim().to_string();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            }
-        }
-        None => current.curseforge_api_key,
+    let next_cf_key = merge_optional_secret(payload.curseforge_api_key, current.curseforge_api_key);
+    let next_discord_webhook = match payload.discord_webhook_url {
+        Some(raw) if !raw.trim().is_empty() => Some(validate_discord_webhook_url(&raw)?),
+        Some(_) => None,
+        None => current.discord_webhook_url,
     };
+    let next_s3_secret = merge_optional_secret(payload.s3_secret_key, current.s3_secret_key);
 
     let updated = PanelSettings {
         public_panel_url: payload.public_panel_url.trim().to_string(),
@@ -172,6 +201,12 @@ async fn update_panel_settings(
         public_bedrock_address: payload.public_bedrock_address.trim().to_string(),
         session_idle_timeout_minutes: payload.session_idle_timeout_minutes,
         curseforge_api_key: next_cf_key,
+        discord_webhook_url: next_discord_webhook,
+        s3_endpoint: payload.s3_endpoint.unwrap_or(current.s3_endpoint),
+        s3_bucket: payload.s3_bucket.unwrap_or(current.s3_bucket),
+        s3_region: payload.s3_region.unwrap_or(current.s3_region),
+        s3_access_key: payload.s3_access_key.unwrap_or(current.s3_access_key),
+        s3_secret_key: next_s3_secret,
     };
     save_panel_settings(&state.db, &updated).await?;
 
@@ -186,20 +221,79 @@ async fn update_panel_settings(
             "session_idle_timeout_minutes": updated.session_idle_timeout_minutes,
             "has_public_java_address": !updated.public_java_address.is_empty(),
             "has_public_bedrock_address": !updated.public_bedrock_address.is_empty(),
+            "has_discord_webhook": updated.discord_webhook_url.is_some(),
+            "s3_configured": updated.s3_configured(),
         })),
         extract_client_ip(&headers).as_deref(),
     )
     .await;
 
     Ok(Json(serde_json::json!({
-        "settings": {
-            "public_panel_url": updated.public_panel_url,
-            "public_java_address": updated.public_java_address,
-            "public_bedrock_address": updated.public_bedrock_address,
-            "session_idle_timeout_minutes": updated.session_idle_timeout_minutes,
-            "has_curseforge_api_key": updated.curseforge_api_key.as_ref().is_some_and(|k| !k.is_empty())
-        },
+        "settings": serialize_settings_view(&updated),
         "endpoints": updated.public_endpoints()
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct TestAlertRequest {
+    webhook_url: Option<String>,
+}
+
+async fn test_discord_alert(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    body: Option<Json<TestAlertRequest>>,
+) -> AppResult<Json<serde_json::Value>> {
+    if !has_global_permission(&auth_user.as_actor(), GlobalPermission::SettingsManage) {
+        return Err(AppError::Forbidden(
+            "Missing settings.manage permission.".to_string(),
+        ));
+    }
+
+    let settings = load_panel_settings(&state.db, &state.config).await;
+    let url = match body
+        .and_then(|Json(b)| b.webhook_url)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(explicit) => explicit,
+        None => settings.discord_webhook_url.ok_or_else(|| {
+            AppError::BadRequest(
+                "No Discord webhook URL configured yet. Save or paste a webhook URL first."
+                    .to_string(),
+            )
+        })?,
+    };
+
+    send_discord_alert(
+        state.catalog.client(),
+        &url,
+        AlertLevel::Success,
+        "ObsidianDeck Test Alert",
+        "Discord webhook delivery verified cleanly from Settings.",
+        &[
+            ("Triggered by", auth_user.username.clone(), true),
+            ("Panel", settings.public_panel_url.clone(), true),
+        ],
+    )
+    .await?;
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "alerts.tested",
+        Some("settings"),
+        Some("discord_webhook"),
+        None,
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Test alert delivered to Discord."
     })))
 }
 

@@ -14,6 +14,12 @@ pub struct PanelSettings {
     pub public_bedrock_address: String,
     pub session_idle_timeout_minutes: i64,
     pub curseforge_api_key: Option<String>,
+    pub discord_webhook_url: Option<String>,
+    pub s3_endpoint: String,
+    pub s3_bucket: String,
+    pub s3_region: String,
+    pub s3_access_key: String,
+    pub s3_secret_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,7 +38,23 @@ impl PanelSettings {
             public_bedrock_address: config.public_bedrock_address.clone(),
             session_idle_timeout_minutes: config.session_idle_timeout_minutes.clamp(5, 1440),
             curseforge_api_key: config.curseforge_api_key.clone(),
+            discord_webhook_url: None,
+            s3_endpoint: String::new(),
+            s3_bucket: String::new(),
+            s3_region: "us-east-1".to_string(),
+            s3_access_key: String::new(),
+            s3_secret_key: None,
         }
+    }
+
+    pub fn s3_configured(&self) -> bool {
+        !self.s3_endpoint.trim().is_empty()
+            && !self.s3_bucket.trim().is_empty()
+            && !self.s3_access_key.trim().is_empty()
+            && self
+                .s3_secret_key
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
     }
 
     pub fn public_endpoints(&self) -> PublicNetworkEndpoints {
@@ -52,6 +74,12 @@ struct StoredPanelSettings {
     public_bedrock_address: Option<String>,
     session_idle_timeout_minutes: Option<i64>,
     curseforge_api_key: Option<String>,
+    discord_webhook_url: Option<String>,
+    s3_endpoint: Option<String>,
+    s3_bucket: Option<String>,
+    s3_region: Option<String>,
+    s3_access_key: Option<String>,
+    s3_secret_key: Option<String>,
 }
 
 pub async fn load_panel_settings(pool: &SqlitePool, config: &AppConfig) -> PanelSettings {
@@ -90,6 +118,33 @@ pub async fn load_panel_settings(pool: &SqlitePool, config: &AppConfig) -> Panel
             .map(|k| k.trim().to_string())
             .filter(|k| !k.is_empty());
     }
+    if stored.discord_webhook_url.is_some() {
+        base.discord_webhook_url = stored
+            .discord_webhook_url
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+    }
+    if let Some(v) = stored.s3_endpoint {
+        base.s3_endpoint = v;
+    }
+    if let Some(v) = stored.s3_bucket {
+        base.s3_bucket = v;
+    }
+    if let Some(v) = stored.s3_region {
+        let trimmed = v.trim().to_string();
+        if !trimmed.is_empty() {
+            base.s3_region = trimmed;
+        }
+    }
+    if let Some(v) = stored.s3_access_key {
+        base.s3_access_key = v;
+    }
+    if stored.s3_secret_key.is_some() {
+        base.s3_secret_key = stored
+            .s3_secret_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+    }
 
     base
 }
@@ -102,6 +157,27 @@ pub async fn save_panel_settings(pool: &SqlitePool, settings: &PanelSettings) ->
         session_idle_timeout_minutes: settings.session_idle_timeout_minutes.clamp(5, 1440),
         curseforge_api_key: settings
             .curseforge_api_key
+            .as_ref()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+        discord_webhook_url: settings
+            .discord_webhook_url
+            .as_ref()
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+        s3_endpoint: settings.s3_endpoint.trim().trim_end_matches('/').to_string(),
+        s3_bucket: settings.s3_bucket.trim().to_string(),
+        s3_region: {
+            let trimmed = settings.s3_region.trim();
+            if trimmed.is_empty() {
+                "us-east-1".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        },
+        s3_access_key: settings.s3_access_key.trim().to_string(),
+        s3_secret_key: settings
+            .s3_secret_key
             .as_ref()
             .map(|k| k.trim().to_string())
             .filter(|k| !k.is_empty()),

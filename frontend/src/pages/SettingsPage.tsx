@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Globe, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { Bell, Globe, HardDrive, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
 import { FormField } from '../components/ui/FormField';
@@ -39,6 +39,18 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
   const [idleMinutes, setIdleMinutes] = useState(30);
   const [hasCfKey, setHasCfKey] = useState(false);
   const [curseforgeKeyInput, setCurseforgeKeyInput] = useState('');
+  const [hasDiscordWebhook, setHasDiscordWebhook] = useState(false);
+  const [discordWebhookInput, setDiscordWebhookInput] = useState('');
+  const [s3Endpoint, setS3Endpoint] = useState('');
+  const [s3Bucket, setS3Bucket] = useState('');
+  const [s3Region, setS3Region] = useState('us-east-1');
+  const [s3AccessKey, setS3AccessKey] = useState('');
+  const [hasS3Secret, setHasS3Secret] = useState(false);
+  const [s3SecretInput, setS3SecretInput] = useState('');
+  const [s3Configured, setS3Configured] = useState(false);
+  const [alertMessage, setAlertMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [testingAlert, setTestingAlert] = useState(false);
+  const [savingAlertsS3, setSavingAlertsS3] = useState(false);
   const [netMessage, setNetMessage] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [netSaving, setNetSaving] = useState(false);
 
@@ -91,6 +103,13 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
       setPublicBedrockAddr(res.settings.public_bedrock_address);
       setIdleMinutes(res.settings.session_idle_timeout_minutes);
       setHasCfKey(res.settings.has_curseforge_api_key);
+      setHasDiscordWebhook(res.settings.has_discord_webhook);
+      setS3Endpoint(res.settings.s3_endpoint);
+      setS3Bucket(res.settings.s3_bucket);
+      setS3Region(res.settings.s3_region || 'us-east-1');
+      setS3AccessKey(res.settings.s3_access_key);
+      setHasS3Secret(res.settings.has_s3_secret_key);
+      setS3Configured(res.settings.s3_configured);
     } catch {
       // Handled gracefully
     }
@@ -138,6 +157,60 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
       });
     } finally {
       setNetSaving(false);
+    }
+  };
+
+  const handleSaveAlertsAndS3 = async (e: FormEvent) => {
+    e.preventDefault();
+    setAlertMessage(null);
+    setSavingAlertsS3(true);
+    try {
+      const payload: Parameters<typeof api.updatePanelSettings>[0] = {
+        public_panel_url: publicPanelUrl.trim(),
+        public_java_address: publicJavaAddr.trim(),
+        public_bedrock_address: publicBedrockAddr.trim(),
+        session_idle_timeout_minutes: idleMinutes,
+        s3_endpoint: s3Endpoint.trim(),
+        s3_bucket: s3Bucket.trim(),
+        s3_region: s3Region.trim() || 'us-east-1',
+        s3_access_key: s3AccessKey.trim(),
+      };
+      if (discordWebhookInput.trim().length > 0) {
+        payload.discord_webhook_url = discordWebhookInput.trim();
+      }
+      if (s3SecretInput.trim().length > 0) {
+        payload.s3_secret_key = s3SecretInput.trim();
+      }
+      const res = await api.updatePanelSettings(payload);
+      setHasDiscordWebhook(res.settings.has_discord_webhook);
+      setDiscordWebhookInput('');
+      setHasS3Secret(res.settings.has_s3_secret_key);
+      setS3SecretInput('');
+      setS3Configured(res.settings.s3_configured);
+      setAlertMessage({ tone: 'ok', text: 'Discord webhook & S3 storage settings saved.' });
+    } catch (err) {
+      setAlertMessage({
+        tone: 'err',
+        text: err instanceof ApiError ? err.message : 'Unable to save webhook or S3 settings.',
+      });
+    } finally {
+      setSavingAlertsS3(false);
+    }
+  };
+
+  const handleTestDiscordAlert = async () => {
+    setAlertMessage(null);
+    setTestingAlert(true);
+    try {
+      const res = await api.testDiscordAlert(discordWebhookInput);
+      setAlertMessage({ tone: 'ok', text: res.message });
+    } catch (err) {
+      setAlertMessage({
+        tone: 'err',
+        text: err instanceof ApiError ? err.message : 'Failed sending Discord test alert.',
+      });
+    } finally {
+      setTestingAlert(false);
     }
   };
 
@@ -345,6 +418,144 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
             <div className="sm:col-span-2 flex justify-end">
               <Button type="submit" variant="primary" loading={netSaving}>
                 Save network & security settings
+              </Button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {canManageSettings && (
+        <section className="surface-card p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Bell size={16} className="text-[var(--accent-text)]" aria-hidden="true" />
+                <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                  Discord Webhook Alerts & Offsite S3 Storage
+                </h2>
+              </div>
+              <p className="mt-1 text-[13px] text-[var(--text-muted)]">
+                Send real-time Discord notifications on crashes, power transitions, and backups, and configure an S3 or Cloudflare R2 bucket for offsite snapshot sync.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusBadge
+                tone={hasDiscordWebhook ? 'ok' : 'neutral'}
+                label={hasDiscordWebhook ? 'Webhook Ready' : 'No Webhook'}
+              />
+              <StatusBadge
+                tone={s3Configured ? 'ok' : 'neutral'}
+                label={s3Configured ? 'S3 Connected' : 'Local Only'}
+              />
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveAlertsAndS3} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between gap-2 pb-1.5">
+                <label htmlFor="discord-webhook-url" className="text-[13px] font-[550] text-[var(--text-primary)]">
+                  Discord Webhook URL
+                </label>
+                <span className="text-[12px] text-[var(--text-muted)]">
+                  {hasDiscordWebhook ? 'Configured (paste to replace)' : 'Optional'}
+                </span>
+              </div>
+              <input
+                id="discord-webhook-url"
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  hasDiscordWebhook
+                    ? 'Leave blank to keep existing webhook URL'
+                    : 'https://discord.com/api/webhooks/...'
+                }
+                value={discordWebhookInput}
+                onChange={(e) => setDiscordWebhookInput(e.target.value)}
+                className="font-mono-tabular min-h-[44px] sm:min-h-[38px] w-full rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <div className="sm:col-span-2 mt-1 flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+              <HardDrive size={14} className="text-[var(--accent-text)]" aria-hidden="true" />
+              <span>S3-Compatible Object Storage (AWS S3 / Cloudflare R2 / MinIO)</span>
+            </div>
+
+            <FormField
+              label="S3 Endpoint URL"
+              placeholder="https://<account-id>.r2.cloudflarestorage.com"
+              className="font-mono-tabular"
+              value={s3Endpoint}
+              onChange={(e) => setS3Endpoint(e.target.value)}
+            />
+            <FormField
+              label="Bucket Name"
+              placeholder="obsidiandeck-backups"
+              className="font-mono-tabular"
+              value={s3Bucket}
+              onChange={(e) => setS3Bucket(e.target.value)}
+            />
+            <FormField
+              label="Region"
+              placeholder="auto"
+              className="font-mono-tabular"
+              value={s3Region}
+              onChange={(e) => setS3Region(e.target.value)}
+            />
+            <FormField
+              label="Access Key ID"
+              placeholder="Access key"
+              className="font-mono-tabular"
+              value={s3AccessKey}
+              onChange={(e) => setS3AccessKey(e.target.value)}
+            />
+
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between gap-2 pb-1.5">
+                <label htmlFor="s3-secret-key" className="text-[13px] font-[550] text-[var(--text-primary)]">
+                  S3 Secret Access Key
+                </label>
+                <StatusBadge
+                  tone={hasS3Secret ? 'ok' : 'neutral'}
+                  label={hasS3Secret ? 'Saved' : 'Not set'}
+                />
+              </div>
+              <input
+                id="s3-secret-key"
+                type="password"
+                autoComplete="off"
+                placeholder={hasS3Secret ? 'Leave blank to keep existing secret key' : 'Paste secret access key'}
+                value={s3SecretInput}
+                onChange={(e) => setS3SecretInput(e.target.value)}
+                className="font-mono-tabular min-h-[44px] sm:min-h-[38px] w-full rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            {alertMessage && (
+              <div className="sm:col-span-2">
+                <p
+                  role="status"
+                  className={`rounded-[8px] px-3 py-2 text-[13px] font-medium ${
+                    alertMessage.tone === 'ok'
+                      ? 'bg-[var(--accent-tint)] text-[var(--accent-text)]'
+                      : 'bg-[var(--danger-tint)] text-[var(--danger-text)]'
+                  }`}
+                >
+                  {alertMessage.text}
+                </p>
+              </div>
+            )}
+
+            <div className="sm:col-span-2 flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                loading={testingAlert}
+                onClick={() => void handleTestDiscordAlert()}
+              >
+                Send test Discord alert
+              </Button>
+              <Button type="submit" variant="primary" loading={savingAlertsS3}>
+                Save Discord & S3 settings
               </Button>
             </div>
           </form>

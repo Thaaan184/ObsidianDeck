@@ -10,7 +10,9 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
+import { ServerBackupsPanel } from '../components/ServerBackupsPanel';
 import { ServerContentHub } from '../components/ServerContentHub';
+import { ServerCrashPanel } from '../components/ServerCrashPanel';
 import { ServerFileManager } from '../components/ServerFileManager';
 import { ServerPlayersManager } from '../components/ServerPlayersManager';
 import { ServerPropertiesEditor } from '../components/ServerPropertiesEditor';
@@ -46,7 +48,15 @@ interface ServerDetailPageProps {
   onDeleted: () => void;
 }
 
-type WorkspaceTab = 'console' | 'content' | 'files' | 'properties' | 'players' | 'network';
+type WorkspaceTab =
+  | 'console'
+  | 'content'
+  | 'files'
+  | 'properties'
+  | 'players'
+  | 'backups'
+  | 'crash'
+  | 'network';
 type LogFilter = 'all' | 'warn' | 'error';
 
 const MAX_LOG_LINES = 2000;
@@ -220,6 +230,7 @@ export function ServerDetailPage({
   const canWriteFiles = perms.includes('files.write');
   const canEditConfig = perms.includes('config.edit');
   const canManagePlayers = perms.includes('players.manage');
+  const canManageBackups = perms.includes('backups.manage');
   const canEditNetwork = perms.includes('config.edit') || perms.includes('startup.edit');
   const canDelete = hasGlobalPerm(currentUser, 'servers.delete');
   const isOwner = currentUser.role === 'owner';
@@ -443,6 +454,8 @@ export function ServerDetailPage({
             ...(canReadFiles ? [{ id: 'files' as const, label: 'Files' }] : []),
             { id: 'properties', label: 'Properties' },
             { id: 'players', label: 'Players' },
+            ...(canManageBackups ? [{ id: 'backups' as const, label: 'Backups' }] : []),
+            { id: 'crash', label: 'Crash Analyzer' },
             { id: 'network', label: 'Network' },
           ]}
         />
@@ -661,6 +674,14 @@ export function ServerDetailPage({
         />
       ) : workspaceTab === 'players' ? (
         <ServerPlayersManager serverId={server.id} canManage={canManagePlayers} />
+      ) : workspaceTab === 'backups' ? (
+        <ServerBackupsPanel
+          serverId={server.id}
+          serverName={server.name}
+          onRestored={() => void loadDetail(true)}
+        />
+      ) : workspaceTab === 'crash' ? (
+        <ServerCrashPanel serverId={server.id} />
       ) : (
         <section className="surface-card p-5 sm:p-6">
           <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">

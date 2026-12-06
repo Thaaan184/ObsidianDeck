@@ -107,6 +107,13 @@ export interface PublicNetworkEndpoints {
 
 export interface PanelSettingsView extends PublicNetworkEndpoints {
   has_curseforge_api_key: boolean;
+  has_discord_webhook: boolean;
+  s3_endpoint: string;
+  s3_bucket: string;
+  s3_region: string;
+  s3_access_key: string;
+  has_s3_secret_key: boolean;
+  s3_configured: boolean;
 }
 
 export interface ServerSummary {
@@ -268,6 +275,66 @@ export type PlayerActionKind =
   | 'ban'
   | 'pardon'
   | 'kick';
+
+export interface BackupRecordItem {
+  id: string;
+  server_id: string;
+  name: string;
+  file_name: string;
+  storage_backend: string;
+  s3_key: string | null;
+  size_bytes: number;
+  sha256: string;
+  status: string;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface BackupScheduleItem {
+  server_id: string;
+  enabled: boolean;
+  interval_minutes: number;
+  retention_count: number;
+  upload_to_s3: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_error: string | null;
+  updated_at: string;
+}
+
+export interface CrashDiagnosisItem {
+  code: string;
+  severity: string;
+  title: string;
+  summary: string;
+  recommendation: string;
+  evidence_line: string | null;
+}
+
+export interface CrashReportInfoItem {
+  file_name: string;
+  modified_at: string;
+  size_bytes: number;
+  excerpt: string;
+}
+
+export interface CrashAnalysisResult {
+  server_id: string;
+  container_status: string;
+  exit_code: number | null;
+  oom_killed: boolean;
+  diagnoses: CrashDiagnosisItem[];
+  crash_reports: CrashReportInfoItem[];
+  latest_log_tail: string[];
+  shareable_log_preview: string;
+  analyzed_at: string;
+}
+
+export interface MclogsUploadResult {
+  id: string;
+  url: string;
+  raw_url: string;
+}
 
 export interface AuditLogEntry {
   id: number;
@@ -585,6 +652,48 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  listBackups: (serverId: string) =>
+    request<{
+      backups: BackupRecordItem[];
+      schedule: BackupScheduleItem;
+      s3_configured: boolean;
+    }>(`/servers/${serverId}/backups`),
+  createBackup: (serverId: string, payload: { name?: string; upload_to_s3?: boolean }) =>
+    request<{ backup: BackupRecordItem }>(`/servers/${serverId}/backups`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateBackupSchedule: (
+    serverId: string,
+    payload: {
+      enabled: boolean;
+      interval_minutes: number;
+      retention_count: number;
+      upload_to_s3: boolean;
+    },
+  ) =>
+    request<{ schedule: BackupScheduleItem }>(`/servers/${serverId}/backups/schedule`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  restoreBackup: (serverId: string, backupId: string) =>
+    request<{ ok: boolean; backup: BackupRecordItem; message: string }>(
+      `/servers/${serverId}/backups/${backupId}/restore`,
+      { method: 'POST' },
+    ),
+  downloadBackupUrl: (serverId: string, backupId: string) =>
+    `/api/v1/servers/${serverId}/backups/${backupId}/download`,
+  deleteBackup: (serverId: string, backupId: string) =>
+    request<{ ok: boolean }>(`/servers/${serverId}/backups/${backupId}`, {
+      method: 'DELETE',
+    }),
+  analyzeCrash: (serverId: string) =>
+    request<{ analysis: CrashAnalysisResult }>(`/servers/${serverId}/crash`),
+  shareCrashToMclogs: (serverId: string, content?: string) =>
+    request<{ upload: MclogsUploadResult }>(`/servers/${serverId}/crash/share`, {
+      method: 'POST',
+      body: JSON.stringify(content ? { content } : {}),
+    }),
   hostTelemetry: (passive = false) =>
     request<{ host: HostTelemetry }>('/system/host', { passive }),
   auditLogs: (limit = 50) => request<{ logs: AuditLogEntry[] }>(`/system/audit?limit=${limit}`),
@@ -596,10 +705,21 @@ export const api = {
     public_bedrock_address: string;
     session_idle_timeout_minutes: number;
     curseforge_api_key?: string;
+    discord_webhook_url?: string;
+    s3_endpoint?: string;
+    s3_bucket?: string;
+    s3_region?: string;
+    s3_access_key?: string;
+    s3_secret_key?: string;
   }) =>
     request<{ settings: PanelSettingsView; endpoints: PublicNetworkEndpoints }>('/system/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  testDiscordAlert: (webhookUrl?: string) =>
+    request<{ ok: boolean; message: string }>('/system/alerts/test', {
+      method: 'POST',
+      body: JSON.stringify(webhookUrl?.trim() ? { webhook_url: webhookUrl.trim() } : {}),
     }),
 };
 
