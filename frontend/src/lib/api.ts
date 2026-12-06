@@ -524,6 +524,11 @@ export const api = {
     }),
   getServer: (id: string, passive = false) =>
     request<ServerDetailResponse>(`/servers/${id}`, { passive }),
+  renameServer: (id: string, name: string) =>
+    request<{ server: ServerSummary }>(`/servers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
   updateServerNetwork: (
     id: string,
     payload: {

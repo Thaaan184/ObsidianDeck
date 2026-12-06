@@ -636,6 +636,24 @@ async fn m5_backups_crash_analyzer_and_settings_flow() {
         .unwrap()
         .to_string();
 
+    // Rename server in-place without deleting
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/servers/{server_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"name": "M5 Renamed Realm"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["server"]["name"], "M5 Renamed Realm");
+
     // Seed world data & crash report on disk
     let srv_dir = dir.path().join("servers").join(&server_id);
     std::fs::create_dir_all(srv_dir.join("world")).unwrap();

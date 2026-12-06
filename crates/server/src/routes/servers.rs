@@ -26,7 +26,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/catalog/{software}", get(get_software_catalog))
         .route("/", get(list_servers).post(create_server))
-        .route("/{id}", get(get_server).delete(delete_server))
+        .route("/{id}", get(get_server).patch(rename_server).delete(delete_server))
         .route("/{id}/network", patch(update_server_network))
         .route("/{id}/power", post(power_server))
         .route("/{id}/command", post(send_server_command))
@@ -513,6 +513,62 @@ async fn delete_server(
     .await;
 
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct RenameServerRequest {
+    pub name: String,
+}
+
+async fn rename_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(payload): Json<RenameServerRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let perms = resolve_server_permissions(&state, &auth_user, &id).await?;
+    let needed = if perms.contains(&ServerPermission::ConfigEdit) {
+        ServerPermission::ConfigEdit
+    } else {
+        ServerPermission::StartupEdit
+    };
+    let prev = require_server_perm(&state, &auth_user, &id, needed).await?;
+
+    let trimmed = payload.name.trim();
+    if trimmed.len() < 2 || trimmed.len() > 64 {
+        return Err(AppError::BadRequest(
+            "Server name must be between 2 and 64 characters.".to_string(),
+        ));
+    }
+
+    sqlx::query("UPDATE servers SET name = ?, updated_at = ? WHERE id = ?")
+        .bind(trimmed)
+        .bind(Utc::now().to_rfc3339())
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+
+    let query = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+    let mut updated = sqlx::query_as::<_, ServerRow>(&query)
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+    sync_server_runtime_status(&state, &mut updated).await;
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "servers.renamed",
+        Some("server"),
+        Some(&id),
+        Some(serde_json::json!({ "from": prev.name, "to": updated.name })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "server": updated })))
 }
 
 #[derive(Deserialize)]

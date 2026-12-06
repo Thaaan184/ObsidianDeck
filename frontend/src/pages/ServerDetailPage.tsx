@@ -3,12 +3,15 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  Check,
+  Pencil,
   Play,
   RotateCw,
   Send,
   Skull,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ServerBackupsPanel } from '../components/ServerBackupsPanel';
 import { ServerContentHub } from '../components/ServerContentHub';
@@ -88,6 +91,9 @@ export function ServerDetailPage({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameInput, setRenameInput] = useState('');
+  const [renameSaving, setRenameSaving] = useState(false);
 
   const [netJavaAddr, setNetJavaAddr] = useState('');
   const [netBedrockEnabled, setNetBedrockEnabled] = useState(false);
@@ -351,7 +357,73 @@ export function ServerDetailPage({
           </button>
 
           <div className="mt-1 flex flex-wrap items-center gap-3">
-            <h1 className="text-page-title text-[var(--text-primary)]">{server.name}</h1>
+            {renaming ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const next = renameInput.trim();
+                  if (next.length < 2 || next.length > 64) {
+                    setActionError('Server name must be between 2 and 64 characters.');
+                    return;
+                  }
+                  setActionError(null);
+                  setRenameSaving(true);
+                  try {
+                    const res = await api.renameServer(server.id, next);
+                    setServer(res.server);
+                    onTitleChange(res.server.name);
+                    setRenaming(false);
+                  } catch (err) {
+                    setActionError(err instanceof ApiError ? err.message : 'Unable to rename server.');
+                  } finally {
+                    setRenameSaving(false);
+                  }
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="text"
+                  aria-label="New server name"
+                  minLength={2}
+                  maxLength={64}
+                  autoFocus
+                  value={renameInput}
+                  onChange={(e) => setRenameInput(e.target.value)}
+                  className="min-h-[38px] rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[16px] font-semibold text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+                />
+                <Button type="submit" variant="primary" size="sm" loading={renameSaving}>
+                  <Check size={14} aria-hidden="true" />
+                  <span>Save</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={renameSaving}
+                  onClick={() => setRenaming(false)}
+                >
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              </form>
+            ) : (
+              <>
+                <h1 className="text-page-title text-[var(--text-primary)]">{server.name}</h1>
+                {canEditNetwork && (
+                  <button
+                    type="button"
+                    aria-label="Rename server"
+                    title="Rename server"
+                    onClick={() => {
+                      setRenameInput(server.name);
+                      setRenaming(true);
+                    }}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Pencil size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            )}
             <StatusBadge tone={badge.tone} label={badge.label} />
           </div>
 
