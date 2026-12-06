@@ -187,6 +187,16 @@ impl ContainerRuntime for DockerRuntime {
             }]),
         );
 
+        let puid = std::env::var("PUID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "1000".to_string());
+        let pgid = std::env::var("PGID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "1000".to_string());
+        let container_user = format!("{}:{}", puid.trim(), pgid.trim());
+
         let host_config = HostConfig {
             binds: Some(vec![format!("{}:/data", spec.host_data_dir)]),
             memory: Some(spec.container_memory_mb * 1024 * 1024),
@@ -197,6 +207,8 @@ impl ContainerRuntime for DockerRuntime {
         let config = Config {
             image: Some(spec.image.clone()),
             cmd: Some(spec.cmd.clone()),
+            user: Some(container_user),
+            env: Some(vec!["HOME=/data".to_string()]),
             working_dir: Some("/data".to_string()),
             open_stdin: Some(true),
             stdin_once: Some(false),

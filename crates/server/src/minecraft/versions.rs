@@ -93,7 +93,9 @@ pub fn recommended_java_version(software: ServerSoftware, mc_version: &str) -> i
     let Some((major, minor, patch)) = parse_mc_semver(mc_version) else {
         return 21;
     };
-    if (major, minor, patch) >= (1, 20, 5) {
+    if major >= 26 {
+        25
+    } else if (major, minor, patch) >= (1, 20, 5) {
         21
     } else if (major, minor, patch) >= (1, 17, 0) {
         17
@@ -106,6 +108,7 @@ pub fn docker_image_for_java(java_version: i64) -> &'static str {
     match java_version {
         8 => "eclipse-temurin:8-jre-jammy",
         17 => "eclipse-temurin:17-jre-noble",
+        25 => "eclipse-temurin:25-jre-noble",
         _ => "eclipse-temurin:21-jre-noble",
     }
 }
@@ -179,7 +182,7 @@ pub fn build_jvm_command(
         }
         JvmPreset::Zgc => {
             cmd.push("-XX:+UseZGC".to_string());
-            if java_version >= 21 {
+            if java_version == 21 {
                 cmd.push("-XX:+ZGenerational".to_string());
             }
         }
@@ -208,7 +211,12 @@ mod tests {
         assert_eq!(recommended_java_version(ServerSoftware::Paper, "1.20.4"), 17);
         assert_eq!(recommended_java_version(ServerSoftware::Paper, "1.20.5"), 21);
         assert_eq!(recommended_java_version(ServerSoftware::Fabric, "1.21.4"), 21);
+        assert_eq!(recommended_java_version(ServerSoftware::Purpur, "26.3"), 25);
         assert_eq!(recommended_java_version(ServerSoftware::Velocity, "3.4.0"), 21);
+        assert_eq!(
+            docker_image_for_java(25),
+            "eclipse-temurin:25-jre-noble"
+        );
 
         assert_eq!(calculate_container_memory_mb(1024), 1536);
         assert_eq!(calculate_container_memory_mb(4096), 4916);
@@ -227,6 +235,10 @@ mod tests {
         let zgc = build_jvm_command(6144, 21, JvmPreset::Zgc, "-Dfoo=bar", "server.jar", false);
         assert!(zgc.contains(&"-XX:+ZGenerational".to_string()));
         assert!(zgc.contains(&"-Dfoo=bar".to_string()));
+
+        let zgc_25 = build_jvm_command(6144, 25, JvmPreset::Zgc, "", "server.jar", false);
+        assert!(zgc_25.contains(&"-XX:+UseZGC".to_string()));
+        assert!(!zgc_25.contains(&"-XX:+ZGenerational".to_string()));
 
         let proxy = build_jvm_command(512, 21, JvmPreset::Minimal, "", "server.jar", true);
         assert!(!proxy.contains(&"nogui".to_string()));

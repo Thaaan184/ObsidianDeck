@@ -13,5 +13,7 @@ services:
       BIND_ADDR: "0.0.0.0:8080"
       DATA_DIR: "/data"
       HOST_DATA_DIR: "${HOST_DATA_DIR:-./data}"
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       RUST_LOG: "${RUST_LOG:-obsidiandeck_server=info,tower_http=info}"

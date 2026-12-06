@@ -228,7 +228,7 @@ export function CreateServerDialog({
               className="w-full min-h-[44px] sm:min-h-[38px] rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[14px] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]"
             >
               <option value="aikar">Aikar's G1GC (Recommended)</option>
-              <option value="zgc">Generational ZGC (Java 21)</option>
+              <option value="zgc">Generational ZGC (Java 21+)</option>
               <option value="minimal">Minimal (-Xms / -Xmx only)</option>
             </select>
           </div>

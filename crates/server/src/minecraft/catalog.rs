@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::error::{AppError, AppResult};
-use crate::minecraft::versions::{recommended_java_version, ServerSoftware};
+use crate::minecraft::versions::{parse_mc_semver, recommended_java_version, ServerSoftware};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CatalogVersionEntry {
@@ -122,35 +122,25 @@ impl MinecraftCatalog {
         software: ServerSoftware,
     ) -> AppResult<SoftwareCatalogResponse> {
         #[derive(Deserialize)]
-        struct PaperProject {
-            versions: Vec<String>,
+        struct FillProject {
+            versions: HashMap<String, Vec<String>>,
         }
 
         let project = software.as_str();
-        let url = format!("https://api.papermc.io/v2/projects/{project}");
+        let url = format!("https://fill.papermc.io/v3/projects/{project}");
         let res = self
             .client
             .get(&url)
             .send()
             .await
-            .map_err(|e| AppError::Internal(format!("PaperMC API request failed: {e}")))?
+            .map_err(|e| AppError::Internal(format!("PaperMC Fill API request failed: {e}")))?
             .error_for_status()
-            .map_err(|e| AppError::Internal(format!("PaperMC API error: {e}")))?
-            .json::<PaperProject>()
+            .map_err(|e| AppError::Internal(format!("PaperMC Fill API error: {e}")))?
+            .json::<FillProject>()
             .await
-            .map_err(|e| AppError::Internal(format!("PaperMC parse error: {e}")))?;
+            .map_err(|e| AppError::Internal(format!("PaperMC Fill parse error: {e}")))?;
 
-        let versions = res
-            .versions
-            .into_iter()
-            .rev()
-            .take(30)
-            .map(|v| CatalogVersionEntry {
-                recommended_java: recommended_java_version(software, &v),
-                stable: !v.contains("SNAPSHOT"),
-                version: v,
-            })
-            .collect();
+        let versions = parse_fill_v3_versions(software, res.versions);
 
         Ok(SoftwareCatalogResponse {
             software,
@@ -164,52 +154,26 @@ impl MinecraftCatalog {
         software: ServerSoftware,
         mc_version: &str,
     ) -> AppResult<ResolvedDownload> {
-        #[derive(Deserialize)]
-        struct PaperBuilds {
-            builds: Vec<PaperBuild>,
-        }
-        #[derive(Deserialize)]
-        struct PaperBuild {
-            build: i64,
-            downloads: HashMap<String, PaperDownload>,
-        }
-        #[derive(Deserialize)]
-        struct PaperDownload {
-            name: String,
-        }
-
         let project = software.as_str();
-        let url = format!("https://api.papermc.io/v2/projects/{project}/versions/{mc_version}/builds");
-        let res = self
+        let url =
+            format!("https://fill.papermc.io/v3/projects/{project}/versions/{mc_version}/builds");
+        let builds = self
             .client
             .get(&url)
             .send()
             .await
-            .map_err(|e| AppError::BadRequest(format!("Unable to query {project} {mc_version}: {e}")))?
+            .map_err(|e| {
+                AppError::BadRequest(format!("Unable to query {project} {mc_version}: {e}"))
+            })?
             .error_for_status()
-            .map_err(|_| AppError::BadRequest(format!("Version {mc_version} was not found for {project}.")))?
-            .json::<PaperBuilds>()
+            .map_err(|_| {
+                AppError::BadRequest(format!("Version {mc_version} was not found for {project}."))
+            })?
+            .json::<Vec<FillBuild>>()
             .await
-            .map_err(|e| AppError::Internal(format!("PaperMC builds parse error: {e}")))?;
+            .map_err(|e| AppError::Internal(format!("PaperMC Fill builds parse error: {e}")))?;
 
-        let latest = res
-            .builds
-            .last()
-            .ok_or_else(|| AppError::BadRequest(format!("No builds published for {project} {mc_version}.")))?;
-        let filename = latest
-            .downloads
-            .get("application")
-            .map(|d| d.name.clone())
-            .unwrap_or_else(|| format!("{project}-{mc_version}-{}.jar", latest.build));
-
-        Ok(ResolvedDownload {
-            download_url: format!(
-                "https://api.papermc.io/v2/projects/{project}/versions/{mc_version}/builds/{}/downloads/{filename}",
-                latest.build
-            ),
-            loader_version: Some(format!("build-{}", latest.build)),
-            startup_jar: "server.jar".to_string(),
-        })
+        pick_fill_v3_build(project, mc_version, &builds)
     }
 
     async fn fetch_purpur(&self) -> AppResult<SoftwareCatalogResponse> {
@@ -503,5 +467,141 @@ impl MinecraftCatalog {
             versions,
             note: Some("Forge installer execution is scheduled for Milestone 3 modpack support.".to_string()),
         })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FillBuild {
+    id: i64,
+    #[serde(default)]
+    channel: String,
+    downloads: HashMap<String, FillDownload>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FillDownload {
+    #[allow(dead_code)]
+    name: String,
+    url: String,
+}
+
+fn is_stable_fill_version(version: &str) -> bool {
+    !version.contains("SNAPSHOT") && !version.contains("-rc") && !version.contains("-pre")
+}
+
+fn parse_fill_v3_versions(
+    software: ServerSoftware,
+    versions_map: HashMap<String, Vec<String>>,
+) -> Vec<CatalogVersionEntry> {
+    let mut flat: Vec<String> = versions_map.into_values().flatten().collect();
+    flat.sort_by(|a, b| {
+        let sa = parse_mc_semver(a).unwrap_or((0, 0, 0));
+        let sb = parse_mc_semver(b).unwrap_or((0, 0, 0));
+        sb.cmp(&sa)
+            .then_with(|| (!b.contains('-')).cmp(&(!a.contains('-'))))
+            .then_with(|| b.cmp(a))
+    });
+    flat.dedup();
+
+    flat.into_iter()
+        .take(30)
+        .map(|v| CatalogVersionEntry {
+            recommended_java: recommended_java_version(software, &v),
+            stable: is_stable_fill_version(&v),
+            version: v,
+        })
+        .collect()
+}
+
+fn pick_fill_v3_build(
+    project: &str,
+    mc_version: &str,
+    builds: &[FillBuild],
+) -> AppResult<ResolvedDownload> {
+    let selected = builds
+        .iter()
+        .filter(|b| b.channel.eq_ignore_ascii_case("STABLE"))
+        .max_by_key(|b| b.id)
+        .or_else(|| builds.iter().max_by_key(|b| b.id))
+        .ok_or_else(|| {
+            AppError::BadRequest(format!("No builds published for {project} {mc_version}."))
+        })?;
+
+    let download = selected
+        .downloads
+        .get("server:default")
+        .or_else(|| selected.downloads.get("application"))
+        .or_else(|| selected.downloads.values().next())
+        .ok_or_else(|| {
+            AppError::Internal(format!(
+                "Build {} for {project} {mc_version} did not include a downloadable server JAR.",
+                selected.id
+            ))
+        })?;
+
+    Ok(ResolvedDownload {
+        download_url: download.url.clone(),
+        loader_version: Some(format!("build-{}", selected.id)),
+        startup_jar: "server.jar".to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_fill_v3_versions_newest_and_stable_first() {
+        let mut map = HashMap::new();
+        map.insert(
+            "1.21".to_string(),
+            vec!["1.21.4".to_string(), "1.21.11".to_string()],
+        );
+        map.insert(
+            "26.3".to_string(),
+            vec!["26.3-rc-3".to_string(), "26.3".to_string()],
+        );
+
+        let entries = parse_fill_v3_versions(ServerSoftware::Paper, map);
+        let ordered: Vec<&str> = entries.iter().map(|e| e.version.as_str()).collect();
+        assert_eq!(ordered, vec!["26.3", "26.3-rc-3", "1.21.11", "1.21.4"]);
+        assert_eq!(entries[0].recommended_java, 25);
+        assert!(entries[0].stable);
+        assert!(!entries[1].stable);
+        assert_eq!(entries[2].recommended_java, 21);
+    }
+
+    #[test]
+    fn picks_latest_stable_fill_v3_build_download() {
+        let raw = r#"[
+            {
+                "id": 133,
+                "channel": "EXPERIMENTAL",
+                "downloads": {
+                    "server:default": {
+                        "name": "paper-1.21.11-133.jar",
+                        "url": "https://fill-data.papermc.io/v1/objects/exp/paper-1.21.11-133.jar"
+                    }
+                }
+            },
+            {
+                "id": 132,
+                "channel": "STABLE",
+                "downloads": {
+                    "server:default": {
+                        "name": "paper-1.21.11-132.jar",
+                        "url": "https://fill-data.papermc.io/v1/objects/stable/paper-1.21.11-132.jar"
+                    }
+                }
+            }
+        ]"#;
+
+        let builds: Vec<FillBuild> = serde_json::from_str(raw).expect("parse fill v3 builds");
+        let picked = pick_fill_v3_build("paper", "1.21.11", &builds).expect("pick stable build");
+        assert_eq!(
+            picked.download_url,
+            "https://fill-data.papermc.io/v1/objects/stable/paper-1.21.11-132.jar"
+        );
+        assert_eq!(picked.loader_version.as_deref(), Some("build-132"));
     }
 }

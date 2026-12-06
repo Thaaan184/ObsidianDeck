@@ -153,6 +153,81 @@ export function UsersPage({ currentUser }: UsersPageProps) {
     return target.role === 'sub_user';
   };
 
+  const roleBadgeProps = (u: ManagedUser) => ({
+    tone: (u.role === 'owner' ? 'ok' : u.is_active ? 'neutral' : 'danger') as 'ok' | 'neutral' | 'danger',
+    label: !u.is_active
+      ? 'Disabled'
+      : u.role === 'owner'
+        ? 'Owner'
+        : u.role === 'sub_admin'
+          ? 'Sub-Admin'
+          : 'Sub-User',
+  });
+
+  const renderCapabilities = (u: ManagedUser) => {
+    if (u.role === 'owner') {
+      return <span className="font-medium text-[var(--text-primary)]">All capabilities (Root)</span>;
+    }
+    if (u.role === 'sub_user') {
+      return <span>Per-server only</span>;
+    }
+    if (u.global_permissions.length === 0) {
+      return <span>None assigned</span>;
+    }
+    return (
+      <div className="flex flex-wrap gap-1.5">
+        {u.global_permissions.map((perm) => (
+          <span
+            key={perm}
+            className="font-mono-tabular rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
+          >
+            {perm}
+          </span>
+        ))}
+      </div>
+    );
+  };
+
+  const renderUserActions = (u: ManagedUser, buttonVariant: 'ghost' | 'secondary') => {
+    if (u.role === 'owner') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[12px] text-[var(--text-muted)]">
+          <Lock size={13} aria-hidden="true" />
+          <span>Immutable</span>
+        </span>
+      );
+    }
+    if (!canModifyTarget(u)) {
+      return <span className="text-[12px] text-[var(--text-muted)]">Owner managed</span>;
+    }
+    return (
+      <div className="inline-flex items-center gap-1.5">
+        <Button
+          variant={buttonVariant}
+          size="sm"
+          onClick={() => openEditModal(u)}
+          aria-label={`Edit ${u.username}`}
+        >
+          <Pencil size={14} aria-hidden="true" />
+          <span>Edit</span>
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setFormError(null);
+            setDeletingUser(u);
+          }}
+          aria-label={`Delete ${u.username}`}
+          className="hover:text-[var(--danger-text)]"
+        >
+          <Trash2 size={14} aria-hidden="true" />
+          <span>Delete</span>
+        </Button>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
@@ -180,111 +255,86 @@ export function UsersPage({ currentUser }: UsersPageProps) {
           description="Create Sub-Admin or Sub-User accounts to share panel operations safely."
         />
       ) : (
-        <div className="surface-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-muted)] shadow-[inset_0_-1px_0_0_var(--ring-subtle)]">
-                  <th className="px-4 py-3">Account</th>
-                  <th className="px-4 py-3">Role</th>
-                  <th className="px-4 py-3">2FA</th>
-                  <th className="px-4 py-3">Global Capabilities</th>
-                  <th className="px-4 py-3 text-right">Manage</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--ring-subtle)]">
-                {users.map((u) => {
-                  const editable = canModifyTarget(u);
-                  return (
-                    <tr key={u.id} className="hover:bg-[var(--tabs-bar-bg)]">
-                      <td className="px-4 py-3.5">
-                        <div className="font-semibold text-[var(--text-primary)]">{u.username}</div>
-                        {u.email && (
-                          <div className="text-[12px] text-[var(--text-muted)]">{u.email}</div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <StatusBadge
-                          tone={u.role === 'owner' ? 'ok' : u.is_active ? 'neutral' : 'danger'}
-                          label={
-                            !u.is_active
-                              ? 'Disabled'
-                              : u.role === 'owner'
-                                ? 'Owner'
-                                : u.role === 'sub_admin'
-                                  ? 'Sub-Admin'
-                                  : 'Sub-User'
-                          }
-                        />
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <StatusBadge
-                          tone={u.totp_enabled ? 'ok' : 'warn'}
-                          label={u.totp_enabled ? 'Enabled' : 'Off'}
-                        />
-                      </td>
-                      <td className="px-4 py-3.5 text-[var(--text-muted)]">
-                        {u.role === 'owner' ? (
-                          <span className="font-medium text-[var(--text-primary)]">All capabilities (Root)</span>
-                        ) : u.role === 'sub_user' ? (
-                          <span>Per-server only</span>
-                        ) : u.global_permissions.length === 0 ? (
-                          <span>None assigned</span>
-                        ) : (
-                          <div className="flex flex-wrap gap-1.5">
-                            {u.global_permissions.map((perm) => (
-                              <span
-                                key={perm}
-                                className="font-mono-tabular rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
-                              >
-                                {perm}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3.5 text-right">
-                        {u.role === 'owner' ? (
-                          <span className="inline-flex items-center gap-1 text-[12px] text-[var(--text-muted)]">
-                            <Lock size={13} aria-hidden="true" />
-                            <span>Immutable</span>
-                          </span>
-                        ) : editable ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openEditModal(u)}
-                              aria-label={`Edit ${u.username}`}
-                            >
-                              <Pencil size={14} aria-hidden="true" />
-                              <span>Edit</span>
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setFormError(null);
-                                setDeletingUser(u);
-                              }}
-                              aria-label={`Delete ${u.username}`}
-                              className="hover:text-[var(--danger-text)]"
-                            >
-                              <Trash2 size={14} aria-hidden="true" />
-                              <span>Delete</span>
-                            </Button>
-                          </div>
-                        ) : (
-                          <span className="text-[12px] text-[var(--text-muted)]">Owner managed</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+        <>
+          <div className="space-y-3 md:hidden">
+            {users.map((u) => {
+              const roleBadge = roleBadgeProps(u);
+              return (
+                <article key={u.id} className="surface-card space-y-3 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[14.5px] font-semibold text-[var(--text-primary)]">
+                        {u.username}
+                      </h2>
+                      {u.email && (
+                        <p className="truncate text-[12px] text-[var(--text-muted)]">{u.email}</p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <StatusBadge tone={roleBadge.tone} label={roleBadge.label} />
+                      <StatusBadge
+                        tone={u.totp_enabled ? 'ok' : 'warn'}
+                        label={u.totp_enabled ? '2FA On' : '2FA Off'}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="text-[12.5px] text-[var(--text-muted)]">
+                    {renderCapabilities(u)}
+                  </div>
+
+                  <div className="flex items-center justify-end border-t border-[var(--ring-subtle)] pt-3">
+                    {renderUserActions(u, 'secondary')}
+                  </div>
+                </article>
+              );
+            })}
           </div>
-        </div>
+
+          <div className="surface-card hidden overflow-hidden md:block">
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-muted)] shadow-[inset_0_-1px_0_0_var(--ring-subtle)]">
+                    <th className="px-4 py-3">Account</th>
+                    <th className="px-4 py-3">Role</th>
+                    <th className="px-4 py-3">2FA</th>
+                    <th className="px-4 py-3">Global Capabilities</th>
+                    <th className="px-4 py-3 text-right">Manage</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ring-subtle)]">
+                  {users.map((u) => {
+                    const roleBadge = roleBadgeProps(u);
+                    return (
+                      <tr key={u.id} className="hover:bg-[var(--tabs-bar-bg)]">
+                        <td className="px-4 py-3.5">
+                          <div className="font-semibold text-[var(--text-primary)]">{u.username}</div>
+                          {u.email && (
+                            <div className="text-[12px] text-[var(--text-muted)]">{u.email}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <StatusBadge tone={roleBadge.tone} label={roleBadge.label} />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <StatusBadge
+                            tone={u.totp_enabled ? 'ok' : 'warn'}
+                            label={u.totp_enabled ? 'Enabled' : 'Off'}
+                          />
+                        </td>
+                        <td className="px-4 py-3.5 text-[var(--text-muted)]">
+                          {renderCapabilities(u)}
+                        </td>
+                        <td className="px-4 py-3.5 text-right">{renderUserActions(u, 'ghost')}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
       )}
 
       {/* Create User Modal */}

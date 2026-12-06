@@ -154,38 +154,61 @@ export function SystemPage({ currentUser, onHostUpdate }: SystemPageProps) {
               description="Authentication, user management, and server lifecycle events appear here automatically."
             />
           ) : (
-            <div className="surface-card overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
-                  <thead>
-                    <tr className="bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-muted)] shadow-[inset_0_-1px_0_0_var(--ring-subtle)]">
-                      <th className="px-4 py-2.5">Timestamp</th>
-                      <th className="px-4 py-2.5">Actor</th>
-                      <th className="px-4 py-2.5">Action</th>
-                      <th className="px-4 py-2.5">Source IP</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--ring-subtle)]">
-                    {logs.map((entry) => (
-                      <tr key={entry.id}>
-                        <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
-                          {new Date(entry.created_at).toLocaleString()}
-                        </td>
-                        <td className="px-4 py-2.5 font-medium text-[var(--text-primary)]">
-                          {entry.actor_username}
-                        </td>
-                        <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--accent-text)]">
-                          {entry.action}
-                        </td>
-                        <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
-                          {entry.ip_address ?? 'Direct'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <>
+              <div className="space-y-2.5 md:hidden">
+                {logs.map((entry) => (
+                  <article key={entry.id} className="surface-card space-y-1.5 p-3.5 text-[12.5px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tabular font-medium text-[var(--accent-text)] break-all">
+                        {entry.action}
+                      </span>
+                      <span className="shrink-0 font-semibold text-[var(--text-primary)]">
+                        {entry.actor_username}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
+                      <span className="font-mono-tabular">
+                        {new Date(entry.created_at).toLocaleString()}
+                      </span>
+                      <span className="font-mono-tabular">{entry.ip_address ?? 'Direct'}</span>
+                    </div>
+                  </article>
+                ))}
               </div>
-            </div>
+
+              <div className="surface-card hidden max-w-full overflow-hidden md:block">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
+                    <thead>
+                      <tr className="bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-muted)] shadow-[inset_0_-1px_0_0_var(--ring-subtle)]">
+                        <th className="px-4 py-2.5">Timestamp</th>
+                        <th className="px-4 py-2.5">Actor</th>
+                        <th className="px-4 py-2.5">Action</th>
+                        <th className="px-4 py-2.5">Source IP</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--ring-subtle)]">
+                      {logs.map((entry) => (
+                        <tr key={entry.id}>
+                          <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
+                            {new Date(entry.created_at).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-2.5 font-medium text-[var(--text-primary)]">
+                            {entry.actor_username}
+                          </td>
+                          <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--accent-text)]">
+                            {entry.action}
+                          </td>
+                          <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
+                            {entry.ip_address ?? 'Direct'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </>
           )}
         </section>
       )}

@@ -314,7 +314,7 @@ async fn create_server(
 
     let java_version = payload
         .java_version
-        .filter(|v| matches!(v, 8 | 17 | 21))
+        .filter(|v| matches!(v, 8 | 17 | 21 | 25))
         .unwrap_or_else(|| recommended_java_version(payload.software, payload.mc_version.trim()));
     let docker_image = docker_image_for_java(java_version).to_string();
     let container_memory_mb = calculate_container_memory_mb(payload.memory_mb);
@@ -447,11 +447,6 @@ async fn delete_server(
         state.runtime.remove_container(cid).await?;
     }
 
-    sqlx::query("DELETE FROM servers WHERE id = ?")
-        .bind(&id)
-        .execute(&state.db)
-        .await?;
-
     if query.delete_files.unwrap_or(false) {
         let dir = state.config.data_dir.join("servers").join(&id);
         if dir.exists() {
@@ -460,6 +455,11 @@ async fn delete_server(
                 .map_err(|e| AppError::Internal(format!("failed to remove server files: {e}")))?;
         }
     }
+
+    sqlx::query("DELETE FROM servers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
 
     record_audit(
         &state.db,
@@ -636,8 +636,15 @@ async fn handle_console_ws(
         command: Option<String>,
     }
 
+    let mut subscribed_cid: Option<String> = None;
     let mut log_rx = match server.container_id.as_deref() {
-        Some(cid) => state.runtime.subscribe_logs(cid, 250).await.ok(),
+        Some(cid) => match state.runtime.subscribe_logs(cid, 250).await {
+            Ok(rx) => {
+                subscribed_cid = Some(cid.to_string());
+                Some(rx)
+            }
+            Err(_) => None,
+        },
         None => None,
     };
 
@@ -659,6 +666,7 @@ async fn handle_console_ws(
                     }
                     None => {
                         log_rx = None;
+                        subscribed_cid = None;
                     }
                 }
             }
@@ -675,10 +683,13 @@ async fn handle_console_ws(
                 }
 
                 if let Some(cid) = server.container_id.clone() {
-                    let prev_cid_running = server.status == "online";
                     sync_server_runtime_status(&state, &mut server).await;
-                    if !prev_cid_running && server.status == "online" && log_rx.is_none() {
-                        log_rx = state.runtime.subscribe_logs(&cid, 250).await.ok();
+                    if server.status == "online"
+                        && (log_rx.is_none() || subscribed_cid.as_deref() != Some(cid.as_str()))
+                        && let Ok(rx) = state.runtime.subscribe_logs(&cid, 250).await
+                    {
+                        subscribed_cid = Some(cid.clone());
+                        log_rx = Some(rx);
                     }
                     let stats = if server.status == "online" {
                         state.runtime.stats_snapshot(&cid).await.unwrap_or_default()
