@@ -366,7 +366,7 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
             />
             <FormField
               label="Default Java Address (port 25565)"
-              placeholder="mcgraw-fastest.tun.ply.gg"
+              placeholder="mc.rawr.my.id"
               className="font-mono-tabular"
               value={publicJavaAddr}
               onChange={(e) => setPublicJavaAddr(e.target.value)}

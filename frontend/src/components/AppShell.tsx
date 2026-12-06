@@ -94,13 +94,14 @@ export function AppShell({
   }, [mobileMenuOpen]);
 
   const navGroups = useMemo<NavGroup[]>(() => {
+    const opsItems: NavGroup['items'] = [{ id: 'servers', label: 'Servers', icon: Server }];
+    if (user.role === 'owner') {
+      opsItems.push({ id: 'system', label: 'System', icon: Activity });
+    }
     const groups: NavGroup[] = [
       {
         label: 'Operations',
-        items: [
-          { id: 'servers', label: 'Servers', icon: Server },
-          { id: 'system', label: 'System', icon: Activity },
-        ],
+        items: opsItems,
       },
     ];
     if (hasGlobalPerm(user, 'users.manage')) {

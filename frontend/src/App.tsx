@@ -186,7 +186,10 @@ export function App() {
       ) : (
         (() => {
           const effectiveRoute =
-            route === 'users' && !hasGlobalPerm(boot.user, 'users.manage') ? 'servers' : route;
+            (route === 'users' && !hasGlobalPerm(boot.user, 'users.manage')) ||
+            (route === 'system' && boot.user.role !== 'owner')
+              ? 'servers'
+              : route;
           const viewKey =
             effectiveRoute === 'servers' && selectedServerId
               ? `server-${selectedServerId}`
