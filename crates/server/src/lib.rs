@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod minecraft;
 pub mod routes;
 pub mod runtime;
 pub mod state;
