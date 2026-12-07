@@ -71,6 +71,10 @@ export function AppShell({
   useEffect(() => subscribeThemeSync(setThemePref), []);
 
   useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -211,7 +215,7 @@ export function AppShell({
         )}
       </div>
 
-      <nav aria-label="Primary navigation" className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
+      <nav aria-label="Primary navigation" className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-2.5 py-4">
         {navGroups.map((group) => (
           <div key={group.label}>
             {(!collapsed || isMobileDrawer) && (
@@ -310,9 +314,9 @@ export function AppShell({
   );
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+    <div className="fixed inset-0 flex h-dvh w-full overflow-clip bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <aside
-        className={`hidden lg:flex lg:h-dvh lg:shrink-0 lg:flex-col bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-subtle)] transition-[width] duration-200 ease-[var(--ease-out-expo)] ${
+        className={`hidden lg:flex lg:h-full lg:min-h-0 lg:shrink-0 lg:flex-col overflow-clip bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-subtle)] transition-[width] duration-200 ease-[var(--ease-out-expo)] ${
           collapsed ? 'w-[68px]' : 'w-[244px]'
         }`}
       >
@@ -330,13 +334,13 @@ export function AppShell({
             }}
             className="fixed inset-0 bg-black/65"
           />
-          <aside className="relative z-50 flex w-[272px] max-w-[82vw] flex-col bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-hover)]">
+          <aside className="relative z-50 flex h-full min-h-0 w-[272px] max-w-[82vw] flex-col overflow-clip bg-[var(--bg-sidebar)] shadow-[inset_-1px_0_0_0_var(--ring-hover)]">
             {renderNavContent(true)}
           </aside>
         </div>
       )}
 
-      <div className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-clip">
         <header className="command-bar shrink-0 z-30 flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
@@ -410,7 +414,10 @@ export function AppShell({
           </div>
         </header>
 
-        <div data-testid="workspace-scroll" className="min-w-0 flex-1 overflow-y-auto">
+        <div
+          data-testid="workspace-scroll"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable]"
+        >
           <main className="mx-auto w-full min-w-0 max-w-[1280px] px-4 py-6 sm:px-6 lg:py-8">
             {typeof idleWarningSeconds === 'number' && idleWarningSeconds > 0 && (
               <div
@@ -457,7 +464,7 @@ export function AppShell({
             onChange={(e) => setPaletteQuery(e.target.value)}
             className="w-full min-h-[44px] sm:min-h-[38px] rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
           />
-          <ul className="max-h-[260px] space-y-1 overflow-y-auto">
+          <ul className="max-h-[260px] space-y-1 overflow-y-auto overscroll-contain">
             {paletteActions.length === 0 ? (
               <li className="px-3 py-4 text-center text-[13px] text-[var(--text-muted)]">
                 No matching command found.

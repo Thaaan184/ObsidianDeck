@@ -233,6 +233,7 @@ export function ServersPage({
                       </h2>
                       <p className="font-mono-tabular mt-1 text-[12px] text-[var(--text-muted)]">
                         {srv.software} {srv.mc_version} · Java {srv.java_version} · {srv.jvm_preset.toUpperCase()}
+                        {srv.auto_sleep_enabled ? ` · Auto-Sleep ${srv.auto_sleep_idle_minutes}m` : ''}
                       </p>
                     </div>
                     <StatusBadge tone={badge.tone} label={badge.label} />

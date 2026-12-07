@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Archive, Clock, Cloud, Download, RotateCcw, Trash2 } from 'lucide-react';
+import { Archive, Clock, Cloud, Download, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { Button } from './ui/Button';
 import { Dialog } from './ui/Dialog';
 import { FormField } from './ui/FormField';
+import { SegmentedTabs } from './ui/SegmentedTabs';
 import { ErrorState, LoadingSkeleton } from './ui/StateViews';
 import { StatusBadge } from './ui/StatusBadge';
 import {
@@ -12,6 +13,7 @@ import {
   type BackupRecordItem,
   type BackupScheduleItem,
 } from '../lib/api';
+import { formatWibDateTime } from '../lib/time';
 
 interface ServerBackupsPanelProps {
   serverId: string;
@@ -32,7 +34,10 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
   const [creating, setCreating] = useState(false);
 
   const [schedEnabled, setSchedEnabled] = useState(false);
-  const [schedInterval, setSchedInterval] = useState(360);
+  const [schedMode, setSchedMode] = useState<'daily' | 'interval'>('daily');
+  const [schedTimes, setSchedTimes] = useState<string[]>(['03:00']);
+  const [newTimeSlot, setNewTimeSlot] = useState('03:00');
+  const [schedInterval, setSchedInterval] = useState(1440);
   const [schedRetention, setSchedRetention] = useState(5);
   const [schedUploadS3, setSchedUploadS3] = useState(false);
   const [savingSched, setSavingSched] = useState(false);
@@ -51,7 +56,13 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
       setSchedule(res.schedule);
       setS3Configured(res.s3_configured);
       setSchedEnabled(res.schedule.enabled);
-      setSchedInterval(res.schedule.interval_minutes);
+      setSchedMode(res.schedule.schedule_mode === 'interval' ? 'interval' : 'daily');
+      setSchedTimes(
+        res.schedule.schedule_times && res.schedule.schedule_times.length > 0
+          ? res.schedule.schedule_times
+          : ['03:00'],
+      );
+      setSchedInterval(res.schedule.interval_minutes || 1440);
       setSchedRetention(res.schedule.retention_count);
       setSchedUploadS3(res.schedule.upload_to_s3);
     } catch (err) {
@@ -90,6 +101,19 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
     }
   };
 
+  const handleAddTimeSlot = () => {
+    const clean = newTimeSlot.trim();
+    if (!/^\d{2}:\d{2}$/.test(clean)) return;
+    if (schedTimes.includes(clean)) return;
+    if (schedTimes.length >= 12) return;
+    setSchedTimes((prev) => [...prev, clean].sort());
+  };
+
+  const handleRemoveTimeSlot = (slot: string) => {
+    if (schedTimes.length <= 1) return;
+    setSchedTimes((prev) => prev.filter((t) => t !== slot));
+  };
+
   const handleSaveSchedule = async (e: FormEvent) => {
     e.preventDefault();
     setNotice(null);
@@ -100,13 +124,17 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
         interval_minutes: schedInterval,
         retention_count: schedRetention,
         upload_to_s3: schedUploadS3 && s3Configured,
+        schedule_mode: schedMode,
+        schedule_times: schedTimes,
       });
       setSchedule(res.schedule);
       setNotice({
         tone: 'ok',
         text: res.schedule.enabled
-          ? `Automatic backups enabled every ${res.schedule.interval_minutes} minutes (keep ${res.schedule.retention_count}).`
-          : 'Automatic backup schedule paused.',
+          ? res.schedule.schedule_mode === 'daily'
+            ? `Auto backup aktif pada jam ${res.schedule.schedule_times.join(', ')} WIB (simpan ${res.schedule.retention_count} backup).`
+            : `Auto backup aktif setiap ${res.schedule.interval_minutes} menit (simpan ${res.schedule.retention_count} backup).`
+          : 'Jadwal auto backup dijeda.',
       });
     } catch (err) {
       setNotice({
@@ -228,7 +256,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
             <div className="flex items-center gap-2">
               <Clock size={16} className="text-[var(--accent-text)]" aria-hidden="true" />
               <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                Automated Backup Schedule
+                Automated Backup Schedule (WIB)
               </h2>
             </div>
             <StatusBadge
@@ -237,7 +265,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
             />
           </div>
           <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-            Runs <code className="font-mono-tabular">save-off</code>, flushes chunks, creates archive, and prunes older snapshots automatically.
+            Default 1x / 24 jam (03:00 WIB). Pilih jam spesifik atau interval menit untuk flush &amp; snapshot otomatis.
           </p>
 
           <form onSubmit={handleSaveSchedule} className="mt-4 space-y-4">
@@ -248,29 +276,140 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                 onChange={(e) => setSchedEnabled(e.target.checked)}
                 className="h-4 w-4 rounded accent-[var(--accent)]"
               />
-              <span>Enable automatic backup scheduler</span>
+              <span>Aktifkan auto backup terjadwal</span>
             </label>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <FormField
-                label="Interval (minutes)"
-                type="number"
-                min={15}
-                max={10080}
-                className="font-mono-tabular"
-                value={schedInterval}
-                onChange={(e) => setSchedInterval(Number.parseInt(e.target.value || '360', 10))}
-              />
-              <FormField
-                label="Keep last N backups"
-                type="number"
-                min={1}
-                max={100}
-                className="font-mono-tabular"
-                value={schedRetention}
-                onChange={(e) => setSchedRetention(Number.parseInt(e.target.value || '5', 10))}
-              />
-            </div>
+            <SegmentedTabs
+              ariaLabel="Backup schedule mode"
+              value={schedMode}
+              onChange={setSchedMode}
+              items={[
+                { id: 'daily', label: 'Jam Harian (WIB)' },
+                { id: 'interval', label: 'Interval (Menit)' },
+              ]}
+            />
+
+            {schedMode === 'daily' ? (
+              <div className="space-y-3 rounded-[10px] bg-[var(--bg-elevated)] p-3.5 shadow-[inset_0_0_0_1px_var(--ring-subtle)]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[var(--text-muted)] mr-1">
+                    Preset:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSchedTimes(['03:00'])}
+                    className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
+                  >
+                    1x/24j (03:00)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSchedTimes(['03:00', '15:00'])}
+                    className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
+                  >
+                    2x/24j (03:00 &amp; 15:00)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSchedTimes(['00:00', '06:00', '12:00', '18:00'])}
+                    className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
+                  >
+                    4x/24j (tiap 6 jam)
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-end gap-2">
+                  <div>
+                    <label
+                      htmlFor="backup-time-picker"
+                      className="block pb-1 text-[12px] font-medium text-[var(--text-muted)]"
+                    >
+                      Pilih Jam (WIB)
+                    </label>
+                    <input
+                      id="backup-time-picker"
+                      type="time"
+                      value={newTimeSlot}
+                      onChange={(e) => setNewTimeSlot(e.target.value)}
+                      className="font-mono-tabular min-h-[36px] rounded-[8px] bg-[var(--bg-surface)] px-2.5 text-[13px] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:outline-none"
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={schedTimes.length >= 12}
+                    onClick={handleAddTimeSlot}
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    <span>Tambah Jam</span>
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {schedTimes.map((slot) => (
+                    <span
+                      key={slot}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-tint)] px-3 py-1 font-mono-tabular text-[12px] font-semibold text-[var(--accent-text)]"
+                    >
+                      <span>{slot} WIB</span>
+                      {schedTimes.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Hapus jam ${slot}`}
+                          onClick={() => handleRemoveTimeSlot(slot)}
+                          className="rounded-full p-0.5 hover:bg-black/15"
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <FormField
+                  label="Interval (menit — default 1440 = 24 jam)"
+                  type="number"
+                  min={15}
+                  max={10080}
+                  className="font-mono-tabular"
+                  value={schedInterval}
+                  onChange={(e) => setSchedInterval(Number.parseInt(e.target.value || '1440', 10))}
+                />
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: '6 jam', mins: 360 },
+                    { label: '12 jam', mins: 720 },
+                    { label: '24 jam', mins: 1440 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.mins}
+                      type="button"
+                      onClick={() => setSchedInterval(opt.mins)}
+                      className={`rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium ${
+                        schedInterval === opt.mins
+                          ? 'bg-[var(--accent-tint)] text-[var(--accent-text)]'
+                          : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <FormField
+              label="Keep last N backups"
+              type="number"
+              min={1}
+              max={100}
+              className="font-mono-tabular"
+              value={schedRetention}
+              onChange={(e) => setSchedRetention(Number.parseInt(e.target.value || '5', 10))}
+            />
 
             <label className="flex items-center gap-2.5 text-[13px] text-[var(--text-primary)]">
               <input
@@ -285,7 +424,10 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
 
             {schedule?.next_run_at && (
               <p className="text-[12px] text-[var(--text-muted)]">
-                Next run: <span className="font-mono-tabular">{new Date(schedule.next_run_at).toLocaleString()}</span>
+                Jadwal berikutnya:{' '}
+                <span className="font-mono-tabular text-[var(--text-primary)]">
+                  {formatWibDateTime(schedule.next_run_at)}
+                </span>
               </p>
             )}
             {schedule?.last_error && (
@@ -336,7 +478,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                     <span className="font-mono-tabular">{b.file_name}</span>
                     <span>{formatBytes(b.size_bytes)}</span>
                     <span className="font-mono-tabular">sha256:{b.sha256.slice(0, 12)}</span>
-                    <span>{new Date(b.created_at).toLocaleString()}</span>
+                    <span>{formatWibDateTime(b.created_at)}</span>
                   </div>
                 </div>
 

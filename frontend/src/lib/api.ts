@@ -129,6 +129,10 @@ export interface ServerSummary {
   status: 'online' | 'starting' | 'sleeping' | 'stopped' | 'crashed';
   container_id: string | null;
   auto_sleep_enabled: boolean;
+  auto_sleep_idle_minutes: number;
+  sleep_motd: string;
+  starting_motd: string;
+  sleep_proxy_container_id: string | null;
   jvm_preset: JvmPreset;
   custom_jvm_args: string;
   docker_image: string;
@@ -259,8 +263,16 @@ export interface KnownPlayerEntry {
   expiresOn?: string;
 }
 
+export interface OnlinePlayerEntry {
+  name: string;
+  uuid: string | null;
+}
+
 export interface PlayersDirectoryResponse {
   online: boolean;
+  whitelist_enabled: boolean;
+  online_players: OnlinePlayerEntry[];
+  offline_players: KnownPlayerEntry[];
   ops: PlayerOpEntry[];
   whitelist: PlayerWhitelistEntry[];
   banned: PlayerBanEntry[];
@@ -272,6 +284,8 @@ export type PlayerActionKind =
   | 'deop'
   | 'whitelist_add'
   | 'whitelist_remove'
+  | 'whitelist_on'
+  | 'whitelist_off'
   | 'ban'
   | 'pardon'
   | 'kick';
@@ -296,6 +310,9 @@ export interface BackupScheduleItem {
   interval_minutes: number;
   retention_count: number;
   upload_to_s3: boolean;
+  schedule_mode: 'daily' | 'interval';
+  schedule_times: string[];
+  timezone: string;
   last_run_at: string | null;
   next_run_at: string | null;
   last_error: string | null;
@@ -552,11 +569,24 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+  updateServerSleep: (
+    id: string,
+    payload: {
+      auto_sleep_enabled: boolean;
+      auto_sleep_idle_minutes: number;
+      sleep_motd: string;
+      starting_motd: string;
+    },
+  ) =>
+    request<{ server: ServerSummary }>(`/servers/${id}/sleep`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   deleteServer: (id: string, deleteFiles: boolean) =>
     request<{ ok: boolean }>(`/servers/${id}?delete_files=${deleteFiles ? 'true' : 'false'}`, {
       method: 'DELETE',
     }),
-  powerAction: (id: string, action: 'start' | 'stop' | 'restart' | 'kill') =>
+  powerAction: (id: string, action: 'start' | 'stop' | 'restart' | 'kill' | 'sleep') =>
     request<{ server: ServerSummary }>(`/servers/${id}/power`, {
       method: 'POST',
       body: JSON.stringify({ action }),
@@ -658,7 +688,7 @@ export const api = {
     request<PlayersDirectoryResponse>(`/servers/${serverId}/players`),
   playerAction: (
     serverId: string,
-    payload: { action: PlayerActionKind; username: string; reason?: string },
+    payload: { action: PlayerActionKind; username?: string; reason?: string },
   ) =>
     request<{ ok: boolean; dispatched_live: boolean; action: string; username: string }>(
       `/servers/${serverId}/players/action`,
@@ -685,6 +715,8 @@ export const api = {
       interval_minutes: number;
       retention_count: number;
       upload_to_s3: boolean;
+      schedule_mode: 'daily' | 'interval';
+      schedule_times: string[];
     },
   ) =>
     request<{ schedule: BackupScheduleItem }>(`/servers/${serverId}/backups/schedule`, {

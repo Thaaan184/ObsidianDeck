@@ -12,6 +12,7 @@
     font-family: var(--font-sans);
     background-color: var(--bg-canvas);
     color: var(--text-primary);
+    overscroll-behavior: none;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -22,6 +23,8 @@
     background-color: var(--bg-canvas);
     color: var(--text-primary);
     caret-color: var(--accent-text);
+    overscroll-behavior: none;
+    overflow-x: clip;
   }
 
   ::selection {
@@ -162,6 +165,8 @@ dialog.obsidian-dialog {
   color: var(--text-primary);
   box-shadow: var(--specular-top), inset 0 0 0 1px var(--ring-hover), var(--shadow-elevated);
   max-width: min(580px, calc(100vw - 2rem));
+  max-height: min(90dvh, calc(100dvh - 2rem));
+  overflow-y: auto;
   width: 100%;
 }
 

@@ -220,7 +220,7 @@ export function App() {
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={viewKey}
-                  className="min-w-0"
+                  className="min-w-0 overflow-x-clip"
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}

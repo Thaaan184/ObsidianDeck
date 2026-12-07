@@ -79,6 +79,7 @@ export function CodeConfigEditor({
       },
       '.cm-scroller': {
         overflow: 'auto',
+        overscrollBehavior: 'contain',
       },
     });
 
@@ -150,7 +151,7 @@ export function CodeConfigEditor({
   return (
     <div
       ref={containerRef}
-      className="overflow-hidden rounded-[10px] shadow-[inset_0_0_0_1px_var(--ring-subtle)]"
+      className="overflow-clip rounded-[10px] shadow-[inset_0_0_0_1px_var(--ring-subtle)]"
     />
   );
 }

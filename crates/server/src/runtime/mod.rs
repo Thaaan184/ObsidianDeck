@@ -38,6 +38,14 @@ pub struct ServerContainerSpec {
     pub cmd: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SleepProxyContainerSpec {
+    pub server_id: String,
+    pub container_name: String,
+    pub host_data_dir: String,
+    pub host_port: u16,
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ContainerRuntimeState {
     pub exists: bool,
@@ -63,6 +71,7 @@ pub trait ContainerRuntime: Send + Sync {
     async fn list_managed_containers(&self) -> Vec<ManagedContainerSummary>;
     async fn ensure_image(&self, image: &str) -> AppResult<()>;
     async fn create_and_start_server(&self, spec: &ServerContainerSpec) -> AppResult<String>;
+    async fn create_and_start_sleep_proxy(&self, spec: &SleepProxyContainerSpec) -> AppResult<String>;
     async fn stop_server(&self, container_id: &str) -> AppResult<()>;
     async fn kill_server(&self, container_id: &str) -> AppResult<()>;
     async fn remove_container(&self, container_id: &str) -> AppResult<()>;

@@ -130,6 +130,7 @@ pub fn build_jvm_command(
 ) -> Vec<String> {
     let mut cmd = vec![
         "java".to_string(),
+        "-Duser.timezone=Asia/Jakarta".to_string(),
         format!("-Xms{memory_mb}M"),
         format!("-Xmx{memory_mb}M"),
     ];
@@ -230,6 +231,7 @@ mod tests {
     #[test]
     fn builds_aikar_zgc_and_proxy_commands() {
         let aikar_4g = build_jvm_command(4096, 21, JvmPreset::Aikar, "", "server.jar", false);
+        assert!(aikar_4g.contains(&"-Duser.timezone=Asia/Jakarta".to_string()));
         assert!(aikar_4g.contains(&"-XX:G1NewSizePercent=30".to_string()));
         assert!(aikar_4g.ends_with(&["-jar".into(), "server.jar".into(), "nogui".into()]));
 

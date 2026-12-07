@@ -13,6 +13,15 @@ use obsidiandeck_server::{build_app, AppState};
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("sleep-proxy") {
+        if let Err(err) =
+            obsidiandeck_server::minecraft::sleep::run_sleep_proxy_cli(&args[2..]).await
+        {
+            eprintln!("Error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("create-owner") {
         if let Err(err) = run_create_owner_cli(&args[2..]).await {
             eprintln!("Error: {err}");
@@ -43,6 +52,7 @@ async fn main() {
     let bind_addr = config.bind_addr;
     let state = AppState::new(config, pool, runtime);
     obsidiandeck_server::minecraft::backups::spawn_backup_scheduler(state.clone());
+    obsidiandeck_server::minecraft::sleep::spawn_sleep_manager(state.clone());
     let app = build_app(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)

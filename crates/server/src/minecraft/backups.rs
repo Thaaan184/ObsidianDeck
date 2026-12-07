@@ -3,7 +3,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, NaiveTime, TimeZone, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
@@ -35,26 +35,154 @@ pub struct BackupRecord {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+fn wib_offset() -> FixedOffset {
+    FixedOffset::east_opt(7 * 3600).expect("valid +07:00 offset")
+}
+
+fn default_interval_minutes() -> i64 {
+    1440
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BackupScheduleRecord {
     pub server_id: String,
     pub enabled: bool,
     pub interval_minutes: i64,
     pub retention_count: i64,
     pub upload_to_s3: bool,
+    pub schedule_mode: String,
+    pub schedule_times: Vec<String>,
+    pub timezone: String,
     pub last_run_at: Option<String>,
     pub next_run_at: Option<String>,
     pub last_error: Option<String>,
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct BackupScheduleDbRow {
+    server_id: String,
+    enabled: bool,
+    interval_minutes: i64,
+    retention_count: i64,
+    upload_to_s3: bool,
+    schedule_mode: String,
+    schedule_times: String,
+    timezone: String,
+    last_run_at: Option<String>,
+    next_run_at: Option<String>,
+    last_error: Option<String>,
+    updated_at: String,
+}
+
+impl From<BackupScheduleDbRow> for BackupScheduleRecord {
+    fn from(row: BackupScheduleDbRow) -> Self {
+        let parsed_times = serde_json::from_str::<Vec<String>>(&row.schedule_times)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec!["03:00".to_string()]);
+        Self {
+            server_id: row.server_id,
+            enabled: row.enabled,
+            interval_minutes: row.interval_minutes,
+            retention_count: row.retention_count,
+            upload_to_s3: row.upload_to_s3,
+            schedule_mode: row.schedule_mode,
+            schedule_times: parsed_times,
+            timezone: row.timezone,
+            last_run_at: row.last_run_at,
+            next_run_at: row.next_run_at,
+            last_error: row.last_error,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateBackupScheduleRequest {
     pub enabled: bool,
+    #[serde(default = "default_interval_minutes")]
     pub interval_minutes: i64,
     pub retention_count: i64,
     #[serde(default)]
     pub upload_to_s3: bool,
+    #[serde(default)]
+    pub schedule_mode: Option<String>,
+    #[serde(default)]
+    pub schedule_times: Option<Vec<String>>,
+}
+
+pub fn parse_and_normalize_times(raw: &[String]) -> AppResult<Vec<String>> {
+    if raw.is_empty() || raw.len() > 12 {
+        return Err(AppError::BadRequest(
+            "Provide between 1 and 12 daily backup time slots.".into(),
+        ));
+    }
+    let mut parsed: Vec<(u32, u32)> = Vec::new();
+    for entry in raw {
+        let trimmed = entry.trim();
+        let Some((h_str, m_str)) = trimmed.split_once(':') else {
+            return Err(AppError::BadRequest(format!(
+                "Invalid time slot '{trimmed}'. Expected HH:MM (24-hour WIB)."
+            )));
+        };
+        if h_str.len() != 2 || m_str.len() != 2 {
+            return Err(AppError::BadRequest(format!(
+                "Invalid time slot '{trimmed}'. Expected HH:MM (24-hour WIB)."
+            )));
+        }
+        let hour: u32 = h_str.parse().map_err(|_| {
+            AppError::BadRequest(format!("Invalid hour in time slot '{trimmed}'."))
+        })?;
+        let minute: u32 = m_str.parse().map_err(|_| {
+            AppError::BadRequest(format!("Invalid minute in time slot '{trimmed}'."))
+        })?;
+        if hour > 23 || minute > 59 {
+            return Err(AppError::BadRequest(format!(
+                "Time slot '{trimmed}' out of range (00:00 - 23:59)."
+            )));
+        }
+        parsed.push((hour, minute));
+    }
+    parsed.sort_unstable();
+    parsed.dedup();
+    Ok(parsed
+        .into_iter()
+        .map(|(h, m)| format!("{h:02}:{m:02}"))
+        .collect())
+}
+
+pub fn compute_next_run_wib(now_utc: DateTime<Utc>, times: &[String]) -> DateTime<Utc> {
+    let wib = wib_offset();
+    let now_wib = now_utc.with_timezone(&wib);
+    let today = now_wib.date_naive();
+
+    let mut parsed_times: Vec<NaiveTime> = times
+        .iter()
+        .filter_map(|s| NaiveTime::parse_from_str(s.trim(), "%H:%M").ok())
+        .collect();
+    if parsed_times.is_empty() {
+        parsed_times.push(NaiveTime::from_hms_opt(3, 0, 0).unwrap());
+    }
+    parsed_times.sort_unstable();
+    parsed_times.dedup();
+
+    for t in &parsed_times {
+        let naive_dt = today.and_time(*t);
+        if let Some(candidate) = wib.from_local_datetime(&naive_dt).single()
+            && candidate > now_wib
+        {
+            return candidate.with_timezone(&Utc);
+        }
+    }
+
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let first = parsed_times[0];
+    let tomorrow_dt = tomorrow.and_time(first);
+    wib.from_local_datetime(&tomorrow_dt)
+        .single()
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|| now_utc + ChronoDuration::hours(24))
 }
 
 pub fn server_data_dir(config: &AppConfig, server_id: &str) -> PathBuf {
@@ -452,11 +580,12 @@ pub async fn create_server_backup(
     let backup_id = Uuid::new_v4().to_string();
     let short_id = &backup_id[..8];
     let now = Utc::now();
+    let now_wib = now.with_timezone(&wib_offset());
     let file_name = format!("{}-{short_id}.tar.zst", now.format("%Y%m%d-%H%M%S"));
     let display_name = name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("Backup {}", now.format("%Y-%m-%d %H:%M UTC")));
+        .unwrap_or_else(|| format!("Backup {}", now_wib.format("%Y-%m-%d %H:%M WIB")));
 
     let server_dir = server_data_dir(&state.config, server_id);
     let archive_path = safe_backup_file_path(&state.config, server_id, &file_name)?;
@@ -633,25 +762,30 @@ pub async fn get_or_default_schedule(
     state: &AppState,
     server_id: &str,
 ) -> AppResult<BackupScheduleRecord> {
-    let existing = sqlx::query_as::<_, BackupScheduleRecord>(
-        "SELECT server_id, enabled, interval_minutes, retention_count, upload_to_s3, last_run_at, next_run_at, last_error, updated_at
+    let existing = sqlx::query_as::<_, BackupScheduleDbRow>(
+        "SELECT server_id, enabled, interval_minutes, retention_count, upload_to_s3, schedule_mode, schedule_times, timezone, last_run_at, next_run_at, last_error, updated_at
          FROM backup_schedules WHERE server_id = ?",
     )
     .bind(server_id)
     .fetch_optional(&state.db)
     .await?;
 
-    Ok(existing.unwrap_or_else(|| BackupScheduleRecord {
-        server_id: server_id.to_string(),
-        enabled: false,
-        interval_minutes: 360,
-        retention_count: 5,
-        upload_to_s3: false,
-        last_run_at: None,
-        next_run_at: None,
-        last_error: None,
-        updated_at: Utc::now().to_rfc3339(),
-    }))
+    Ok(existing
+        .map(BackupScheduleRecord::from)
+        .unwrap_or_else(|| BackupScheduleRecord {
+            server_id: server_id.to_string(),
+            enabled: false,
+            interval_minutes: 1440,
+            retention_count: 5,
+            upload_to_s3: false,
+            schedule_mode: "daily".to_string(),
+            schedule_times: vec!["03:00".to_string()],
+            timezone: "Asia/Jakarta".to_string(),
+            last_run_at: None,
+            next_run_at: None,
+            last_error: None,
+            updated_at: Utc::now().to_rfc3339(),
+        }))
 }
 
 pub async fn upsert_schedule(
@@ -678,21 +812,54 @@ pub async fn upsert_schedule(
         ));
     }
 
+    let schedule_mode = match req.schedule_mode.as_deref() {
+        Some("daily") => "daily".to_string(),
+        Some("interval") => "interval".to_string(),
+        Some(other) => {
+            return Err(AppError::BadRequest(format!(
+                "Invalid schedule_mode '{other}'. Expected 'daily' or 'interval'."
+            )));
+        }
+        None => {
+            if req.schedule_times.is_some() {
+                "daily".to_string()
+            } else if req.interval_minutes != 1440 {
+                "interval".to_string()
+            } else {
+                "daily".to_string()
+            }
+        }
+    };
+
+    let normalized_times = match req.schedule_times.as_deref() {
+        Some(raw) => parse_and_normalize_times(raw)?,
+        None => vec!["03:00".to_string()],
+    };
+    let schedule_times_json = serde_json::to_string(&normalized_times)
+        .map_err(|e| AppError::Internal(format!("schedule times serialize failed: {e}")))?;
+
     let now = Utc::now();
     let next_run_at = if req.enabled {
-        Some((now + ChronoDuration::minutes(req.interval_minutes)).to_rfc3339())
+        if schedule_mode == "daily" {
+            Some(compute_next_run_wib(now, &normalized_times).to_rfc3339())
+        } else {
+            Some((now + ChronoDuration::minutes(req.interval_minutes)).to_rfc3339())
+        }
     } else {
         None
     };
 
     sqlx::query(
-        "INSERT INTO backup_schedules (server_id, enabled, interval_minutes, retention_count, upload_to_s3, next_run_at, last_error, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+        "INSERT INTO backup_schedules (server_id, enabled, interval_minutes, retention_count, upload_to_s3, schedule_mode, schedule_times, timezone, next_run_at, last_error, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Asia/Jakarta', ?, NULL, ?)
          ON CONFLICT(server_id) DO UPDATE SET
            enabled = excluded.enabled,
            interval_minutes = excluded.interval_minutes,
            retention_count = excluded.retention_count,
            upload_to_s3 = excluded.upload_to_s3,
+           schedule_mode = excluded.schedule_mode,
+           schedule_times = excluded.schedule_times,
+           timezone = excluded.timezone,
            next_run_at = excluded.next_run_at,
            last_error = NULL,
            updated_at = excluded.updated_at",
@@ -702,6 +869,8 @@ pub async fn upsert_schedule(
     .bind(req.interval_minutes)
     .bind(req.retention_count)
     .bind(if req.upload_to_s3 { 1 } else { 0 })
+    .bind(&schedule_mode)
+    .bind(&schedule_times_json)
     .bind(&next_run_at)
     .bind(now.to_rfc3339())
     .execute(&state.db)
@@ -732,6 +901,8 @@ struct DueScheduleTarget {
     status: String,
     interval_minutes: i64,
     upload_to_s3: bool,
+    schedule_mode: String,
+    schedule_times: String,
     next_run_at: Option<String>,
 }
 
@@ -739,7 +910,7 @@ async fn run_due_scheduled_backups(state: &AppState) -> AppResult<()> {
     let now = Utc::now();
     let targets = sqlx::query_as::<_, DueScheduleTarget>(
         "SELECT s.id AS server_id, s.name AS server_name, s.container_id, s.status,
-                bs.interval_minutes, bs.upload_to_s3, bs.next_run_at
+                bs.interval_minutes, bs.upload_to_s3, bs.schedule_mode, bs.schedule_times, bs.next_run_at
          FROM backup_schedules bs
          JOIN servers s ON s.id = bs.server_id
          WHERE bs.enabled = 1",
@@ -758,7 +929,15 @@ async fn run_due_scheduled_backups(state: &AppState) -> AppResult<()> {
             continue;
         }
 
-        let next_run = (now + ChronoDuration::minutes(target.interval_minutes)).to_rfc3339();
+        let next_run = if target.schedule_mode == "daily" {
+            let times = serde_json::from_str::<Vec<String>>(&target.schedule_times)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| vec!["03:00".to_string()]);
+            compute_next_run_wib(now, &times).to_rfc3339()
+        } else {
+            (now + ChronoDuration::minutes(target.interval_minutes)).to_rfc3339()
+        };
         let _ = sqlx::query(
             "UPDATE backup_schedules SET last_run_at = ?, next_run_at = ?, updated_at = ? WHERE server_id = ?",
         )
@@ -776,7 +955,8 @@ async fn run_due_scheduled_backups(state: &AppState) -> AppResult<()> {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
 
-        let label = format!("Scheduled {}", now.format("%Y-%m-%d %H:%M UTC"));
+        let now_wib = now.with_timezone(&wib_offset());
+        let label = format!("Scheduled {}", now_wib.format("%Y-%m-%d %H:%M WIB"));
         let result = create_server_backup(
             state,
             &target.server_id,
@@ -995,5 +1175,33 @@ mod tests {
         .await
         .unwrap();
         assert!(s3_state.stored.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn computes_daily_wib_schedule_next_run_and_validates_times() {
+        let normalized = parse_and_normalize_times(&[
+            "15:00".to_string(),
+            "03:00".to_string(),
+            "15:00".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(normalized, vec!["03:00".to_string(), "15:00".to_string()]);
+
+        assert!(parse_and_normalize_times(&[]).is_err());
+        assert!(parse_and_normalize_times(&["25:00".to_string()]).is_err());
+
+        // 2026-12-07 07:00 UTC == 14:00 WIB -> picks 15:00 WIB same day (08:00 UTC)
+        let now1 = DateTime::parse_from_rfc3339("2026-12-07T07:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let next1 = compute_next_run_wib(now1, &normalized);
+        assert_eq!(next1.to_rfc3339(), "2026-12-07T08:00:00+00:00");
+
+        // 2026-12-07 10:00 UTC == 17:00 WIB -> wraps to 03:00 WIB next day (2026-12-07 20:00 UTC)
+        let now2 = DateTime::parse_from_rfc3339("2026-12-07T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let next2 = compute_next_run_wib(now2, &normalized);
+        assert_eq!(next2.to_rfc3339(), "2026-12-07T20:00:00+00:00");
     }
 }

@@ -5,6 +5,7 @@ import { CopyButton } from './ui/CopyButton';
 import { ErrorState, LoadingSkeleton } from './ui/StateViews';
 import { StatusBadge } from './ui/StatusBadge';
 import { api, ApiError, formatBytes, type CrashAnalysisResult, type MclogsUploadResult } from '../lib/api';
+import { formatWibDateTime } from '../lib/time';
 
 interface ServerCrashPanelProps {
   serverId: string;
@@ -161,7 +162,7 @@ export function ServerCrashPanel({ serverId }: ServerCrashPanelProps) {
               </div>
               <p className="text-[13px] text-[var(--text-muted)]">{d.summary}</p>
               {d.evidence_line && (
-                <pre className="font-mono-tabular overflow-x-auto rounded-[8px] bg-[var(--bg-elevated)] p-2.5 text-[12px] text-[var(--text-primary)]">
+                <pre className="font-mono-tabular overflow-x-auto overscroll-x-contain rounded-[8px] bg-[var(--bg-elevated)] p-2.5 text-[12px] text-[var(--text-primary)]">
                   {d.evidence_line}
                 </pre>
               )}
@@ -185,10 +186,10 @@ export function ServerCrashPanel({ serverId }: ServerCrashPanelProps) {
                 <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium text-[var(--text-primary)]">
                   <span className="font-mono-tabular">{r.file_name}</span>
                   <span className="text-[12px] text-[var(--text-muted)]">
-                    {formatBytes(r.size_bytes)} · {new Date(r.modified_at).toLocaleString()}
+                    {formatBytes(r.size_bytes)} · {formatWibDateTime(r.modified_at)}
                   </span>
                 </summary>
-                <pre className="font-mono-tabular mt-3 max-h-[260px] overflow-auto whitespace-pre-wrap text-[12px] text-[var(--text-muted)]">
+                <pre className="font-mono-tabular mt-3 max-h-[260px] overflow-auto overscroll-contain whitespace-pre-wrap text-[12px] text-[var(--text-muted)]">
                   {r.excerpt}
                 </pre>
               </details>

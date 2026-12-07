@@ -104,15 +104,23 @@ fn remove_world_directories(server_dir: &Path, level_name: &str) -> AppResult<()
     Ok(())
 }
 
-async fn stop_server_if_needed(state: &AppState, server_id: &str, container_id: Option<&str>) {
+async fn stop_server_if_needed(
+    state: &AppState,
+    server_id: &str,
+    container_id: Option<&str>,
+    sleep_proxy_cid: Option<&str>,
+) {
+    crate::minecraft::sleep::cleanup_sleep_proxy(state, server_id, sleep_proxy_cid).await;
     if let Some(cid) = container_id {
         let _ = state.runtime.stop_server(cid).await;
     }
-    let _ = sqlx::query("UPDATE servers SET status = 'stopped', updated_at = ? WHERE id = ?")
-        .bind(Utc::now().to_rfc3339())
-        .bind(server_id)
-        .execute(&state.db)
-        .await;
+    let _ = sqlx::query(
+        "UPDATE servers SET status = 'stopped', sleep_proxy_container_id = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(Utc::now().to_rfc3339())
+    .bind(server_id)
+    .execute(&state.db)
+    .await;
 }
 
 async fn get_world_info(
@@ -200,7 +208,13 @@ async fn reset_world(
         .await?;
     }
 
-    stop_server_if_needed(&state, &server.id, server.container_id.as_deref()).await;
+    stop_server_if_needed(
+        &state,
+        &server.id,
+        server.container_id.as_deref(),
+        server.sleep_proxy_container_id.as_deref(),
+    )
+    .await;
 
     let (existing_raw, props) = read_server_properties_map(&server_dir);
     let level_name = sanitize_level_name(props.get("level-name").map(String::as_str));
@@ -500,7 +514,13 @@ async fn upload_world_zip(
         }
     }
 
-    stop_server_if_needed(&state, &server.id, server.container_id.as_deref()).await;
+    stop_server_if_needed(
+        &state,
+        &server.id,
+        server.container_id.as_deref(),
+        server.sleep_proxy_container_id.as_deref(),
+    )
+    .await;
 
     let (_, props) = read_server_properties_map(&server_dir);
     let level_name = sanitize_level_name(props.get("level-name").map(String::as_str));

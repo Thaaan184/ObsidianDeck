@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Ban, RefreshCw, Shield, UserCheck, UserMinus, UserPlus, UserX } from 'lucide-react';
+import { Ban, RefreshCw, Shield, ShieldCheck, ShieldOff, UserCheck, UserMinus, UserPlus, UserX } from 'lucide-react';
 import { Button } from './ui/Button';
 import { FormField } from './ui/FormField';
 import { SegmentedTabs } from './ui/SegmentedTabs';
@@ -17,7 +17,7 @@ interface ServerPlayersManagerProps {
   canManage: boolean;
 }
 
-type PlayerTab = 'ops' | 'whitelist' | 'banned' | 'known';
+type PlayerTab = 'online' | 'offline' | 'whitelist' | 'banned' | 'ops';
 
 function PlayerAvatar({ name }: { name: string }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -47,52 +47,68 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
   const [data, setData] = useState<PlayersDirectoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<PlayerTab>('ops');
+  const [subTab, setSubTab] = useState<PlayerTab>('online');
 
   const [username, setUsername] = useState('');
   const [reason, setReason] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
-  const loadPlayers = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getPlayers(serverId);
-      setData(res);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load player records.');
-    } finally {
-      setLoading(false);
-    }
-  }, [serverId]);
+  const loadPlayers = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await api.getPlayers(serverId);
+        setData(res);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : 'Unable to load player records.');
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [serverId],
+  );
 
   useEffect(() => {
-    void loadPlayers();
+    void loadPlayers(false);
+    const timer = window.setInterval(() => {
+      void loadPlayers(true);
+    }, 10000);
+    return () => window.clearInterval(timer);
   }, [loadPlayers]);
 
-  const runAction = async (action: PlayerActionKind, targetUser: string, actionReason?: string) => {
+  const runAction = async (action: PlayerActionKind, targetUser = '', actionReason?: string) => {
+    const isToggle = action === 'whitelist_on' || action === 'whitelist_off';
     const clean = targetUser.trim();
-    if (!clean) return;
-    setBusyAction(`${action}-${clean}`);
+    if (!isToggle && !clean) return;
+    setBusyAction(`${action}-${clean || 'global'}`);
     setNotice(null);
     try {
       const res = await api.playerAction(serverId, {
         action,
-        username: clean,
+        username: isToggle ? undefined : clean,
         reason: actionReason?.trim() || undefined,
       });
       setNotice({
         tone: 'ok',
-        text: res.dispatched_live
-          ? `Sent command '${action}' for ${clean} to live server console.`
-          : `Updated ${clean} (${action}) directly in server records.`,
+        text: isToggle
+          ? action === 'whitelist_on'
+            ? 'Whitelist enforcement diaktifkan (white-list=true).'
+            : 'Whitelist enforcement dimatikan (white-list=false).'
+          : res.dispatched_live
+            ? `Sent command '${action}' for ${clean} to live server console.`
+            : `Updated ${clean} (${action}) directly in server records.`,
       });
-      if (clean === username.trim()) {
+      if (!isToggle && clean === username.trim()) {
         setUsername('');
         setReason('');
       }
-      await loadPlayers();
+      await loadPlayers(false);
     } catch (err) {
       setNotice({
         tone: 'err',
@@ -117,10 +133,13 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
       <ErrorState
         title="Could not load player records"
         message={error ?? 'Unavailable'}
-        onRetry={() => void loadPlayers()}
+        onRetry={() => void loadPlayers(false)}
       />
     );
   }
+
+  const onlinePlayers = data.online_players ?? [];
+  const offlinePlayers = data.offline_players ?? data.known ?? [];
 
   return (
     <div className="space-y-5">
@@ -134,7 +153,7 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
                 {data.online
                   ? 'Server is Online: actions execute live via console commands.'
-                  : 'Server is Stopped: OP, Whitelist, and Ban updates are written directly to JSON files.'}
+                  : 'Server is Offline/Sleeping: OP, Whitelist, and Ban updates are written directly to JSON files.'}
               </p>
             </div>
             <StatusBadge
@@ -220,89 +239,213 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
           value={subTab}
           onChange={setSubTab}
           items={[
-            { id: 'ops', label: 'Operators', count: data.ops.length },
+            { id: 'online', label: 'Online', count: onlinePlayers.length },
+            { id: 'offline', label: 'Offline', count: offlinePlayers.length },
             { id: 'whitelist', label: 'Whitelist', count: data.whitelist.length },
-            { id: 'banned', label: 'Banned', count: data.banned.length },
-            { id: 'known', label: 'Known', count: data.known.length },
+            { id: 'banned', label: 'Blacklist', count: data.banned.length },
+            { id: 'ops', label: 'Operators', count: data.ops.length },
           ]}
         />
-        <Button variant="secondary" size="sm" onClick={() => void loadPlayers()}>
+        <Button variant="secondary" size="sm" onClick={() => void loadPlayers(false)}>
           <RefreshCw size={14} aria-hidden="true" />
           <span>Refresh</span>
         </Button>
       </div>
 
-      {subTab === 'ops' &&
-        (data.ops.length === 0 ? (
+      {subTab === 'online' &&
+        (onlinePlayers.length === 0 ? (
           <EmptyState
-            title="No operators configured"
-            description="Grant OP status above to allow trusted admins to run in-game commands."
+            title={data.online ? 'Tidak ada player yang sedang online' : 'Server sedang tidak online'}
+            description={
+              data.online
+                ? 'Player yang sedang aktif bermain di server akan muncul otomatis di sini.'
+                : 'Nyalakan server untuk melihat daftar player yang sedang online.'
+            }
           />
         ) : (
           <div className="surface-card divide-y divide-[var(--ring-subtle)]">
-            {data.ops.map((entry) => (
-              <div key={entry.name} className="flex items-center justify-between gap-3 px-4 py-3">
+            {onlinePlayers.map((entry) => (
+              <div
+                key={entry.name}
+                className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <PlayerAvatar name={entry.name} />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full bg-emerald-400"
+                      />
+                      <p className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                        {entry.name}
+                      </p>
+                    </div>
+                    {entry.uuid && (
+                      <p className="font-mono-tabular truncate text-[11.5px] text-[var(--text-muted)]">
+                        {entry.uuid}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {canManage && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => void runAction('op', entry.name)}>
+                      OP
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void runAction('whitelist_add', entry.name)}
+                    >
+                      Whitelist
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void runAction('kick', entry.name, reason)}
+                    >
+                      Kick
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void runAction('ban', entry.name, reason)}
+                      className="hover:text-[var(--danger-text)]"
+                    >
+                      Ban
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+
+      {subTab === 'offline' &&
+        (offlinePlayers.length === 0 ? (
+          <EmptyState
+            title="Belum ada player offline tercatat"
+            description="Player yang pernah join dan sedang offline akan tampil di sini (dari usercache.json)."
+          />
+        ) : (
+          <div className="surface-card divide-y divide-[var(--ring-subtle)]">
+            {offlinePlayers.map((entry) => (
+              <div
+                key={`${entry.uuid}-${entry.name}`}
+                className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+              >
                 <div className="flex min-w-0 items-center gap-3">
                   <PlayerAvatar name={entry.name} />
                   <div className="min-w-0">
                     <p className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
                       {entry.name}
                     </p>
-                    <p className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
-                      OP Level {entry.level}
+                    <p className="font-mono-tabular truncate text-[11.5px] text-[var(--text-muted)]">
+                      {entry.uuid}
                     </p>
                   </div>
                 </div>
                 {canManage && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void runAction('deop', entry.name)}
-                    className="hover:text-[var(--danger-text)]"
-                  >
-                    <UserX size={14} aria-hidden="true" />
-                    <span>Deop</span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button variant="ghost" size="sm" onClick={() => void runAction('op', entry.name)}>
+                      OP
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void runAction('whitelist_add', entry.name)}
+                    >
+                      Whitelist
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void runAction('ban', entry.name, reason)}
+                      className="hover:text-[var(--danger-text)]"
+                    >
+                      Ban
+                    </Button>
+                  </div>
                 )}
               </div>
             ))}
           </div>
         ))}
 
-      {subTab === 'whitelist' &&
-        (data.whitelist.length === 0 ? (
-          <EmptyState
-            title="Whitelist is empty"
-            description="Add usernames above when running with white-list enabled."
-          />
-        ) : (
-          <div className="surface-card divide-y divide-[var(--ring-subtle)]">
-            {data.whitelist.map((entry) => (
-              <div key={entry.name} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="flex min-w-0 items-center gap-3">
-                  <PlayerAvatar name={entry.name} />
-                  <p className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
-                    {entry.name}
-                  </p>
-                </div>
-                {canManage && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => void runAction('whitelist_remove', entry.name)}
-                    className="hover:text-[var(--danger-text)]"
-                  >
-                    <span>Remove</span>
-                  </Button>
+      {subTab === 'whitelist' && (
+        <div className="space-y-3">
+          <div className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <StatusBadge
+                tone={data.whitelist_enabled ? 'ok' : 'neutral'}
+                label={data.whitelist_enabled ? 'Whitelist Active' : 'Whitelist Off'}
+              />
+              <span className="text-[12.5px] text-[var(--text-muted)]">
+                {data.whitelist_enabled
+                  ? 'Hanya player di daftar whitelist yang diizinkan masuk.'
+                  : 'Semua player bisa join kecuali yang dibanned.'}
+              </span>
+            </div>
+            {canManage && (
+              <Button
+                variant={data.whitelist_enabled ? 'secondary' : 'primary'}
+                size="sm"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  void runAction(data.whitelist_enabled ? 'whitelist_off' : 'whitelist_on')
+                }
+              >
+                {data.whitelist_enabled ? (
+                  <>
+                    <ShieldOff size={14} aria-hidden="true" />
+                    <span>Disable Whitelist</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    <span>Enable Whitelist</span>
+                  </>
                 )}
-              </div>
-            ))}
+              </Button>
+            )}
           </div>
-        ))}
+
+          {data.whitelist.length === 0 ? (
+            <EmptyState
+              title="Whitelist is empty"
+              description="Add usernames above when running with white-list enabled."
+            />
+          ) : (
+            <div className="surface-card divide-y divide-[var(--ring-subtle)]">
+              {data.whitelist.map((entry) => (
+                <div key={entry.name} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <PlayerAvatar name={entry.name} />
+                    <p className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+                      {entry.name}
+                    </p>
+                  </div>
+                  {canManage && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void runAction('whitelist_remove', entry.name)}
+                      className="hover:text-[var(--danger-text)]"
+                    >
+                      <span>Remove</span>
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {subTab === 'banned' &&
         (data.banned.length === 0 ? (
-          <EmptyState title="No banned players" description="Banned usernames appear here with reason and issuer." />
+          <EmptyState title="Blacklist (Banned) kosong" description="Player yang diban akan muncul di sini beserta alasan dan admin pemberi ban." />
         ) : (
           <div className="surface-card divide-y divide-[var(--ring-subtle)]">
             {data.banned.map((entry) => (
@@ -336,52 +479,37 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
           </div>
         ))}
 
-      {subTab === 'known' &&
-        (data.known.length === 0 ? (
+      {subTab === 'ops' &&
+        (data.ops.length === 0 ? (
           <EmptyState
-            title="No players cached yet"
-            description="Players appear automatically after joining the server once (usercache.json)."
+            title="No operators configured"
+            description="Grant OP status above to allow trusted admins to run in-game commands."
           />
         ) : (
           <div className="surface-card divide-y divide-[var(--ring-subtle)]">
-            {data.known.map((entry) => (
-              <div
-                key={entry.uuid}
-                className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-              >
+            {data.ops.map((entry) => (
+              <div key={entry.name} className="flex items-center justify-between gap-3 px-4 py-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <PlayerAvatar name={entry.name} />
                   <div className="min-w-0">
                     <p className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
                       {entry.name}
                     </p>
-                    <p className="font-mono-tabular truncate text-[11.5px] text-[var(--text-muted)]">
-                      {entry.uuid}
+                    <p className="font-mono-tabular text-[11.5px] text-[var(--text-muted)]">
+                      OP Level {entry.level}
                     </p>
                   </div>
                 </div>
                 {canManage && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button variant="ghost" size="sm" onClick={() => void runAction('op', entry.name)}>
-                      OP
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={!data.online}
-                      onClick={() => void runAction('kick', entry.name)}
-                    >
-                      Kick
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void runAction('ban', entry.name)}
-                      className="hover:text-[var(--danger-text)]"
-                    >
-                      Ban
-                    </Button>
-                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void runAction('deop', entry.name)}
+                    className="hover:text-[var(--danger-text)]"
+                  >
+                    <UserX size={14} aria-hidden="true" />
+                    <span>Deop</span>
+                  </Button>
                 )}
               </div>
             ))}

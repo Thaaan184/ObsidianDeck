@@ -857,3 +857,244 @@ async fn m5_backups_crash_analyzer_and_settings_flow() {
     assert_eq!(world_info["seed"], "42424242");
     assert_eq!(world_info["world_exists"], false);
 }
+
+#[tokio::test]
+async fn auto_sleep_daily_wib_backups_and_online_offline_players_flow() {
+    let (app, pool, dir) = test_app().await;
+
+    create_owner_account(&pool, "huthaaan", None, "StrongPassword123!")
+        .await
+        .expect("owner");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({"username": "huthaaan", "password": "StrongPassword123!"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner_cookie = extract_cookie(&res);
+
+    // 1. Create and start server
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/servers")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "name": "Sleepy SMP",
+                        "software": "paper",
+                        "mc_version": "1.21.4",
+                        "memory_mb": 2048,
+                        "port": 25566,
+                        "eula_accepted": true,
+                        "start_after_create": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let server_id = json_body(res).await["server"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 2. Default backup schedule is 1x 24h (daily 03:00 WIB) + update daily WIB times
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/backups"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let default_sched = json_body(res).await["schedule"].clone();
+    assert_eq!(default_sched["interval_minutes"], 1440);
+    assert_eq!(default_sched["schedule_mode"], "daily");
+    assert_eq!(default_sched["schedule_times"], json!(["03:00"]));
+    assert_eq!(default_sched["timezone"], "Asia/Jakarta");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/servers/{server_id}/backups/schedule"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "enabled": true,
+                        "interval_minutes": 1440,
+                        "retention_count": 7,
+                        "upload_to_s3": false,
+                        "schedule_mode": "daily",
+                        "schedule_times": ["15:00", "03:00"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated_sched = json_body(res).await["schedule"].clone();
+    assert_eq!(updated_sched["schedule_mode"], "daily");
+    assert_eq!(updated_sched["schedule_times"], json!(["03:00", "15:00"]));
+    assert!(updated_sched["next_run_at"].as_str().is_some());
+
+    // 3. Online/offline player split + whitelist_on/off
+    let srv_dir = dir.path().join("servers").join(&server_id);
+    std::fs::create_dir_all(srv_dir.join("logs")).unwrap();
+    std::fs::write(
+        srv_dir.join("logs/latest.log"),
+        "[19:00:00] [Server thread/INFO]: NekoMorie joined the game\n[19:01:00] [Server thread/INFO]: Steve joined the game\n[19:02:00] [Server thread/INFO]: Steve left the game\n",
+    )
+    .unwrap();
+    std::fs::write(
+        srv_dir.join("usercache.json"),
+        serde_json::to_string(&json!([
+            {"name": "NekoMorie", "uuid": "11111111-1111-1111-1111-111111111111"},
+            {"name": "Steve", "uuid": "22222222-2222-2222-2222-222222222222"}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/players"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let players_body = json_body(res).await;
+    assert_eq!(players_body["online_players"].as_array().unwrap().len(), 1);
+    assert_eq!(players_body["online_players"][0]["name"], "NekoMorie");
+    assert_eq!(players_body["offline_players"].as_array().unwrap().len(), 1);
+    assert_eq!(players_body["offline_players"][0]["name"], "Steve");
+    assert_eq!(players_body["whitelist_enabled"], false);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/players/action"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"action": "whitelist_on"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let props_raw = std::fs::read_to_string(srv_dir.join("server.properties")).unwrap();
+    assert!(props_raw.contains("white-list=true"));
+
+    // 4. Configure Auto-Sleep + transition to Sleeping + Wake via Start
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/servers/{server_id}/sleep"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "auto_sleep_enabled": true,
+                        "auto_sleep_idle_minutes": 30,
+                        "sleep_motd": "§eServer Sleeping\n§7Click to start!",
+                        "starting_motd": "§bServer Starting...\n§7Please wait!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let sleep_cfg = json_body(res).await["server"].clone();
+    assert_eq!(sleep_cfg["auto_sleep_enabled"], true);
+    assert_eq!(sleep_cfg["auto_sleep_idle_minutes"], 30);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/power"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"action": "sleep"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["server"]["status"], "sleeping");
+    assert!(srv_dir.join(".sleep-proxy.json").exists());
+
+    // GET server detail keeps sleeping status without resetting to stopped
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["server"]["status"], "sleeping");
+
+    // Start / Wake cleans up sleep proxy and sets online
+    let res = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/power"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"action": "start"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["server"]["status"], "online");
+    assert!(!srv_dir.join(".sleep-proxy.json").exists());
+}

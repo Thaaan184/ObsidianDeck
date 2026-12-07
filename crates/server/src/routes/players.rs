@@ -5,12 +5,15 @@ use axum::{Json, Router};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 
 use crate::audit::record_audit;
 use crate::auth::middleware::{extract_client_ip, AuthUser};
 use crate::auth::rbac::ServerPermission;
 use crate::error::{AppError, AppResult};
-use crate::routes::servers::{resolve_server_permissions, require_server_perm};
+use crate::minecraft::players::detect_online_players;
+use crate::routes::properties::{apply_property_updates, parse_java_properties};
+use crate::routes::servers::{require_server_perm, resolve_server_permissions};
 use crate::AppState;
 
 pub fn router() -> Router<AppState> {
@@ -122,8 +125,32 @@ async fn list_players(
         read_json_vec(&server_dir.join("banned-players.json")).await;
     let known_players: Vec<UsercacheEntry> = read_json_vec(&server_dir.join("usercache.json")).await;
 
+    let server_online = server.status == "online";
+    let online_players = detect_online_players(&server_dir, server_online).await;
+    let online_lower: HashSet<String> = online_players
+        .iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
+    let offline_players: Vec<UsercacheEntry> = known_players
+        .iter()
+        .filter(|p| !online_lower.contains(&p.name.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+
+    let whitelist_enabled = match tokio::fs::read_to_string(server_dir.join("server.properties")).await
+    {
+        Ok(raw) => parse_java_properties(&raw)
+            .get("white-list")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+
     Ok(Json(serde_json::json!({
-        "online": server.status == "online",
+        "online": server_online,
+        "whitelist_enabled": whitelist_enabled,
+        "online_players": online_players,
+        "offline_players": offline_players,
         "ops": ops,
         "whitelist": whitelist,
         "banned": banned_players,
@@ -138,6 +165,8 @@ enum PlayerActionKind {
     Deop,
     WhitelistAdd,
     WhitelistRemove,
+    WhitelistOn,
+    WhitelistOff,
     Ban,
     Pardon,
     Kick,
@@ -146,8 +175,37 @@ enum PlayerActionKind {
 #[derive(Deserialize)]
 struct PlayerActionRequest {
     action: PlayerActionKind,
+    #[serde(default)]
     username: String,
     reason: Option<String>,
+}
+
+async fn set_whitelist_property(server_dir: &std::path::Path, enabled: bool) -> AppResult<()> {
+    tokio::fs::create_dir_all(server_dir)
+        .await
+        .map_err(|e| AppError::Internal(format!("failed preparing server dir: {e}")))?;
+    let props_path = server_dir.join("server.properties");
+    let existing = if props_path.exists() {
+        tokio::fs::read_to_string(&props_path)
+            .await
+            .map_err(|e| AppError::Internal(format!("failed reading server.properties: {e}")))?
+    } else {
+        "#Minecraft server properties\n".to_string()
+    };
+    let mut updates = HashMap::new();
+    updates.insert(
+        "white-list".to_string(),
+        if enabled { "true" } else { "false" }.to_string(),
+    );
+    let updated_raw = apply_property_updates(&existing, &updates);
+    let tmp = props_path.with_extension("properties.tmp");
+    tokio::fs::write(&tmp, updated_raw.as_bytes())
+        .await
+        .map_err(|e| AppError::Internal(format!("failed writing server.properties: {e}")))?;
+    tokio::fs::rename(&tmp, &props_path)
+        .await
+        .map_err(|e| AppError::Internal(format!("failed saving server.properties: {e}")))?;
+    Ok(())
 }
 
 async fn player_action(
@@ -159,6 +217,51 @@ async fn player_action(
 ) -> AppResult<Json<serde_json::Value>> {
     let server =
         require_server_perm(&state, &auth_user, &id, ServerPermission::PlayersManage).await?;
+    let server_dir = state.config.data_dir.join("servers").join(&server.id);
+    let is_online = server.status == "online" && server.container_id.is_some();
+
+    if matches!(
+        payload.action,
+        PlayerActionKind::WhitelistOn | PlayerActionKind::WhitelistOff
+    ) {
+        let enable = matches!(payload.action, PlayerActionKind::WhitelistOn);
+        let action_label = if enable {
+            "whitelist_on"
+        } else {
+            "whitelist_off"
+        };
+        set_whitelist_property(&server_dir, enable).await?;
+        if is_online && let Some(cid) = server.container_id.as_deref() {
+            let cmd = if enable {
+                "whitelist on"
+            } else {
+                "whitelist off"
+            };
+            state.runtime.send_command(cid, cmd).await?;
+        }
+        record_audit(
+            &state.db,
+            Some(&auth_user.id),
+            &auth_user.username,
+            "servers.player_action",
+            Some("server"),
+            Some(&server.id),
+            Some(serde_json::json!({
+                "action": action_label,
+                "online": is_online
+            })),
+            extract_client_ip(&headers).as_deref(),
+        )
+        .await;
+
+        return Ok(Json(serde_json::json!({
+            "ok": true,
+            "dispatched_live": is_online,
+            "action": action_label,
+            "username": ""
+        })));
+    }
+
     let username = validate_mc_username(&payload.username)?;
     let reason_clean = payload
         .reason
@@ -168,7 +271,6 @@ async fn player_action(
         .trim()
         .to_string();
 
-    let server_dir = state.config.data_dir.join("servers").join(&server.id);
     let known: Vec<UsercacheEntry> = read_json_vec(&server_dir.join("usercache.json")).await;
     let resolved_uuid = known
         .iter()
@@ -176,13 +278,13 @@ async fn player_action(
         .map(|u| u.uuid.clone())
         .unwrap_or_else(|| deterministic_player_uuid(&username));
 
-    let is_online = server.status == "online" && server.container_id.is_some();
-
     let action_label = match payload.action {
         PlayerActionKind::Op => "op",
         PlayerActionKind::Deop => "deop",
         PlayerActionKind::WhitelistAdd => "whitelist_add",
         PlayerActionKind::WhitelistRemove => "whitelist_remove",
+        PlayerActionKind::WhitelistOn => "whitelist_on",
+        PlayerActionKind::WhitelistOff => "whitelist_off",
         PlayerActionKind::Ban => "ban",
         PlayerActionKind::Pardon => "pardon",
         PlayerActionKind::Kick => "kick",
@@ -195,6 +297,8 @@ async fn player_action(
             PlayerActionKind::Deop => format!("deop {username}"),
             PlayerActionKind::WhitelistAdd => format!("whitelist add {username}"),
             PlayerActionKind::WhitelistRemove => format!("whitelist remove {username}"),
+            PlayerActionKind::WhitelistOn => "whitelist on".to_string(),
+            PlayerActionKind::WhitelistOff => "whitelist off".to_string(),
             PlayerActionKind::Ban => {
                 if reason_clean.is_empty() {
                     format!("ban {username}")
@@ -223,6 +327,7 @@ async fn player_action(
                     "Server must be online to kick an active player.".to_string(),
                 ));
             }
+            PlayerActionKind::WhitelistOn | PlayerActionKind::WhitelistOff => unreachable!(),
             PlayerActionKind::Op => {
                 let p = server_dir.join("ops.json");
                 let mut ops: Vec<OpEntry> = read_json_vec(&p).await;

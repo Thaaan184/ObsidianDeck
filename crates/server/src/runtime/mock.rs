@@ -7,7 +7,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::error::{AppError, AppResult};
 use crate::runtime::{
     ContainerRuntime, ContainerRuntimeState, ContainerStatsSnapshot, DockerHealthInfo,
-    ManagedContainerSummary, ServerContainerSpec,
+    ManagedContainerSummary, ServerContainerSpec, SleepProxyContainerSpec,
 };
 
 struct MockContainer {
@@ -80,6 +80,33 @@ impl ContainerRuntime for MockRuntime {
                 exit_code: None,
                 started_at: Some(Utc::now().to_rfc3339()),
                 logs: vec![boot_line, ready_line],
+                log_tx,
+            },
+        );
+        Ok(id)
+    }
+
+    async fn create_and_start_sleep_proxy(&self, spec: &SleepProxyContainerSpec) -> AppResult<String> {
+        let mut guard = self.containers.lock().expect("mock runtime lock");
+        let id = format!("mock-sleep-{}", spec.server_id);
+        let (log_tx, _) = broadcast::channel(16);
+        guard.insert(
+            id.clone(),
+            MockContainer {
+                spec: ServerContainerSpec {
+                    server_id: spec.server_id.clone(),
+                    container_name: spec.container_name.clone(),
+                    image: "obsidiandeck-sleep-proxy".to_string(),
+                    host_data_dir: spec.host_data_dir.clone(),
+                    host_port: spec.host_port,
+                    bedrock_port: None,
+                    container_memory_mb: 64,
+                    cmd: vec!["sleep-proxy".to_string()],
+                },
+                running: true,
+                exit_code: None,
+                started_at: Some(Utc::now().to_rfc3339()),
+                logs: vec!["[SleepProxy] Listening".to_string()],
                 log_tx,
             },
         );

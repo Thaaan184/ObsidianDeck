@@ -141,6 +141,8 @@ async fn update_backup_schedule(
             "interval_minutes": schedule.interval_minutes,
             "retention_count": schedule.retention_count,
             "upload_to_s3": schedule.upload_to_s3,
+            "schedule_mode": schedule.schedule_mode,
+            "schedule_times": schedule.schedule_times,
         })),
         extract_client_ip(&headers).as_deref(),
     )
@@ -175,10 +177,17 @@ async fn restore_backup(
     let backup = find_backup_for_server(&state, &server.id, &backup_id).await?;
     let archive_path = ensure_local_backup_file(&state, &backup).await?;
 
+    crate::minecraft::sleep::cleanup_sleep_proxy(
+        &state,
+        &server.id,
+        server.sleep_proxy_container_id.as_deref(),
+    )
+    .await;
+
     if let Some(ref cid) = server.container_id {
         let _ = state.runtime.stop_server(cid).await;
     }
-    sqlx::query("UPDATE servers SET status = 'stopped', updated_at = ? WHERE id = ?")
+    sqlx::query("UPDATE servers SET status = 'stopped', sleep_proxy_container_id = NULL, updated_at = ? WHERE id = ?")
         .bind(Utc::now().to_rfc3339())
         .bind(&server.id)
         .execute(&state.db)

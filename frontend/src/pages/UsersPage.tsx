@@ -292,7 +292,7 @@ export function UsersPage({ currentUser }: UsersPageProps) {
           </div>
 
           <div className="surface-card hidden overflow-hidden md:block">
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto overscroll-x-contain">
               <table className="w-full min-w-[680px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="bg-[var(--bg-elevated)] text-[12px] font-semibold text-[var(--text-muted)] shadow-[inset_0_-1px_0_0_var(--ring-subtle)]">

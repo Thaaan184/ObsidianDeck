@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
+  Moon,
   Pencil,
   Play,
   RotateCw,
@@ -17,6 +18,7 @@ import { ServerCrashPanel } from '../components/ServerCrashPanel';
 import { ServerFileManager } from '../components/ServerFileManager';
 import { ServerPlayersManager } from '../components/ServerPlayersManager';
 import { ServerPropertiesEditor } from '../components/ServerPropertiesEditor';
+import { ServerSleepPanel } from '../components/ServerSleepPanel';
 import { ServerWorldPanel } from '../components/ServerWorldPanel';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
@@ -58,6 +60,7 @@ type WorkspaceTab =
   | 'world'
   | 'players'
   | 'backups'
+  | 'sleep'
   | 'crash'
   | 'network';
 type LogFilter = 'all' | 'warn' | 'error';
@@ -242,7 +245,7 @@ export function ServerDetailPage({
   const canDelete = hasGlobalPerm(currentUser, 'servers.delete');
   const isOwner = currentUser.role === 'owner';
 
-  const triggerPower = async (action: 'start' | 'stop' | 'restart' | 'kill') => {
+  const triggerPower = async (action: 'start' | 'stop' | 'restart' | 'kill' | 'sleep') => {
     setActionError(null);
     setPowerBusy(action);
     try {
@@ -328,6 +331,8 @@ export function ServerDetailPage({
   }
 
   const isRunning = server.status === 'online' || server.status === 'starting';
+  const isSleeping = server.status === 'sleeping';
+  const canSleepNow = server.status === 'online' || server.status === 'stopped';
   const javaAddress = resolveJavaAddress(server, networkEndpoints);
   const bedrockAddress = resolveBedrockAddress(server, networkEndpoints);
   const badge: { tone: BadgeTone; label: string } =
@@ -335,9 +340,11 @@ export function ServerDetailPage({
       ? { tone: 'ok', label: 'Online' }
       : server.status === 'starting'
         ? { tone: 'warn', label: 'Starting' }
-        : server.status === 'crashed'
-          ? { tone: 'danger', label: 'Crashed' }
-          : { tone: 'neutral', label: 'Stopped' };
+        : server.status === 'sleeping'
+          ? { tone: 'warn', label: 'Sleeping' }
+          : server.status === 'crashed'
+            ? { tone: 'danger', label: 'Crashed' }
+            : { tone: 'neutral', label: 'Stopped' };
 
   return (
     <div className="space-y-6">
@@ -410,7 +417,7 @@ export function ServerDetailPage({
               onClick={() => void triggerPower('start')}
             >
               <Play size={14} aria-hidden="true" />
-              <span>Start</span>
+              <span>{isSleeping ? 'Wake' : 'Start'}</span>
             </Button>
             <Button
               variant="secondary"
@@ -425,7 +432,17 @@ export function ServerDetailPage({
             <Button
               variant="secondary"
               size="sm"
-              disabled={!isRunning || powerBusy !== null}
+              disabled={!canSleepNow || powerBusy !== null}
+              loading={powerBusy === 'sleep'}
+              onClick={() => void triggerPower('sleep')}
+            >
+              <Moon size={14} aria-hidden="true" />
+              <span>Sleep</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={(!isRunning && !isSleeping) || powerBusy !== null}
               loading={powerBusy === 'stop'}
               onClick={() => void triggerPower('stop')}
             >
@@ -464,8 +481,33 @@ export function ServerDetailPage({
         </div>
       )}
 
+      {isSleeping && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[var(--warn-tint)] px-4 py-3 text-[13px] text-[var(--warn-text)]"
+        >
+          <div className="flex items-center gap-2.5">
+            <Moon size={16} className="shrink-0" aria-hidden="true" />
+            <span>
+              <strong>Server sedang Sleep:</strong> container Minecraft mati (RAM &amp; day count berhenti total). Player yang join ke <code className="font-mono-tabular">{javaAddress}</code> akan langsung membangunkan server.
+            </span>
+          </div>
+          {canPower && (
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={powerBusy === 'start'}
+              disabled={powerBusy !== null}
+              onClick={() => void triggerPower('start')}
+            >
+              Wake now
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Workspace Tabs */}
-      <div className="max-w-full overflow-x-auto pb-1">
+      <div className="max-w-full overflow-x-auto overscroll-x-contain pb-1">
         <SegmentedTabs
           ariaLabel="Server workspace sections"
           value={workspaceTab}
@@ -478,6 +520,7 @@ export function ServerDetailPage({
             { id: 'world', label: 'World' },
             { id: 'players', label: 'Players' },
             ...(canManageBackups ? [{ id: 'backups' as const, label: 'Backups' }] : []),
+            { id: 'sleep', label: 'Auto-Sleep' },
             { id: 'crash', label: 'Crash Analyzer' },
             { id: 'network', label: 'Network' },
           ]}
@@ -515,13 +558,16 @@ export function ServerDetailPage({
           </section>
 
           {/* Live ANSI Console */}
-          <section aria-label="Live server console" className="surface-card overflow-hidden">
+          <section aria-label="Live server console" className="surface-card overflow-clip">
             <div className="flex flex-col gap-3 border-b border-[var(--ring-subtle)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-3">
                 <StatusBadge
                   tone={wsConnected ? 'ok' : 'warn'}
                   label={wsConnected ? 'Live stream' : 'Reconnecting'}
                 />
+                <span className="font-mono-tabular rounded-[6px] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]">
+                  WIB (UTC+7)
+                </span>
                 <SegmentedTabs
                   ariaLabel="Filter console log level"
                   value={logFilter}
@@ -556,13 +602,15 @@ export function ServerDetailPage({
               <div
                 ref={logContainerRef}
                 onScroll={handleLogScroll}
-                className="h-[420px] overflow-y-auto bg-[var(--bg-console)] px-4 py-3 font-mono-tabular text-[12.5px] leading-[1.6] text-zinc-200"
+                className="h-[420px] overflow-y-auto overscroll-contain [overflow-anchor:none] [scrollbar-gutter:stable] bg-[var(--bg-console)] px-4 py-3 font-mono-tabular text-[12.5px] leading-[1.6] text-zinc-200"
               >
                 {filteredLines.length === 0 ? (
                   <p className="py-6 text-zinc-500">
                     {isRunning
                       ? 'Waiting for server stdout/stderr output...'
-                      : 'Server is stopped. Press Start to boot the server and stream logs.'}
+                      : isSleeping
+                        ? 'Server is sleeping. Join in Minecraft or press Wake to resume.'
+                        : 'Server is stopped. Press Start to boot the server and stream logs.'}
                   </p>
                 ) : (
                   filteredLines.map((line, idx) => (
@@ -709,6 +757,15 @@ export function ServerDetailPage({
           serverId={server.id}
           serverName={server.name}
           onRestored={() => void loadDetail(true)}
+        />
+      ) : workspaceTab === 'sleep' ? (
+        <ServerSleepPanel
+          server={server}
+          canEdit={canEditNetwork}
+          canPower={canPower}
+          onServerUpdated={setServer}
+          onPowerAction={(act) => triggerPower(act)}
+          powerBusy={powerBusy}
         />
       ) : workspaceTab === 'crash' ? (
         <ServerCrashPanel serverId={server.id} />

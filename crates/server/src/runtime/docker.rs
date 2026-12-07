@@ -7,6 +7,7 @@ use bollard::container::{
 use bollard::image::CreateImageOptions;
 use bollard::models::{HostConfig, PortBinding};
 use bollard::Docker;
+use chrono::{DateTime, FixedOffset};
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -17,7 +18,7 @@ use tracing::warn;
 use crate::error::{AppError, AppResult};
 use crate::runtime::{
     ContainerRuntime, ContainerRuntimeState, ContainerStatsSnapshot, DockerHealthInfo,
-    ManagedContainerSummary, ServerContainerSpec,
+    ManagedContainerSummary, ServerContainerSpec, SleepProxyContainerSpec,
 };
 
 pub struct DockerRuntime {
@@ -219,7 +220,10 @@ impl ContainerRuntime for DockerRuntime {
             image: Some(spec.image.clone()),
             cmd: Some(spec.cmd.clone()),
             user: Some(container_user),
-            env: Some(vec!["HOME=/data".to_string()]),
+            env: Some(vec![
+                "HOME=/data".to_string(),
+                "TZ=Asia/Jakarta".to_string(),
+            ]),
             working_dir: Some("/data".to_string()),
             open_stdin: Some(true),
             stdin_once: Some(false),
@@ -248,6 +252,117 @@ impl ContainerRuntime for DockerRuntime {
             .start_container(&created.id, None::<StartContainerOptions<String>>)
             .await
             .map_err(|e| AppError::Internal(format!("docker start failed: {e}")))?;
+
+        Ok(created.id)
+    }
+
+    async fn create_and_start_sleep_proxy(&self, spec: &SleepProxyContainerSpec) -> AppResult<String> {
+        let docker = self.require_docker()?;
+
+        let image = if let Ok(explicit) = std::env::var("SLEEP_PROXY_IMAGE")
+            && !explicit.trim().is_empty()
+        {
+            explicit.trim().to_string()
+        } else {
+            let mut resolved = None;
+            let mut candidates = Vec::new();
+            if let Ok(hostname) = std::env::var("HOSTNAME")
+                && !hostname.trim().is_empty()
+            {
+                candidates.push(hostname.trim().to_string());
+            }
+            candidates.push("obsidiandeck".to_string());
+            for cand in candidates {
+                if let Ok(info) = docker.inspect_container(&cand, None).await
+                    && let Some(img) = info.config.and_then(|c| c.image)
+                    && !img.trim().is_empty()
+                {
+                    resolved = Some(img);
+                    break;
+                }
+            }
+            resolved.ok_or_else(|| {
+                AppError::Internal(
+                    "Unable to determine panel image for sleep-proxy container (set SLEEP_PROXY_IMAGE)."
+                        .to_string(),
+                )
+            })?
+        };
+
+        let _ = self.remove_container(&spec.container_name).await;
+
+        let mut labels = HashMap::new();
+        labels.insert("obsidiandeck.managed".to_string(), "true".to_string());
+        labels.insert("obsidiandeck.role".to_string(), "sleep-proxy".to_string());
+        labels.insert(
+            "obsidiandeck.server_id".to_string(),
+            spec.server_id.clone(),
+        );
+
+        let mut exposed_ports = HashMap::new();
+        exposed_ports.insert("25565/tcp".to_string(), HashMap::new());
+
+        let mut port_bindings = HashMap::new();
+        port_bindings.insert(
+            "25565/tcp".to_string(),
+            Some(vec![PortBinding {
+                host_ip: Some("0.0.0.0".to_string()),
+                host_port: Some(spec.host_port.to_string()),
+            }]),
+        );
+
+        let puid = std::env::var("PUID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "1000".to_string());
+        let pgid = std::env::var("PGID")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "1000".to_string());
+        let container_user = format!("{}:{}", puid.trim(), pgid.trim());
+
+        let host_config = HostConfig {
+            binds: Some(vec![format!("{}:/data", spec.host_data_dir)]),
+            memory: Some(64 * 1024 * 1024),
+            port_bindings: Some(port_bindings),
+            ..Default::default()
+        };
+
+        let config = Config {
+            image: Some(image),
+            cmd: Some(vec![
+                "sleep-proxy".to_string(),
+                "--listen".to_string(),
+                "0.0.0.0:25565".to_string(),
+                "--state-file".to_string(),
+                "/data/.sleep-proxy.json".to_string(),
+                "--wake-file".to_string(),
+                "/data/.wake-request".to_string(),
+            ]),
+            user: Some(container_user),
+            env: Some(vec!["TZ=Asia/Jakarta".to_string()]),
+            working_dir: Some("/data".to_string()),
+            labels: Some(labels),
+            exposed_ports: Some(exposed_ports),
+            host_config: Some(host_config),
+            ..Default::default()
+        };
+
+        let created = docker
+            .create_container(
+                Some(CreateContainerOptions {
+                    name: spec.container_name.as_str(),
+                    platform: None,
+                }),
+                config,
+            )
+            .await
+            .map_err(|e| AppError::Internal(format!("sleep-proxy create failed: {e}")))?;
+
+        docker
+            .start_container(&created.id, None::<StartContainerOptions<String>>)
+            .await
+            .map_err(|e| AppError::Internal(format!("sleep-proxy start failed: {e}")))?;
 
         Ok(created.id)
     }
@@ -420,6 +535,7 @@ impl ContainerRuntime for DockerRuntime {
                     follow: true,
                     stdout: true,
                     stderr: true,
+                    timestamps: true,
                     tail: tail.to_string(),
                     ..Default::default()
                 }),
@@ -436,7 +552,8 @@ impl ContainerRuntime for DockerRuntime {
                     | LogOutput::StdIn { message } => String::from_utf8_lossy(&message).into_owned(),
                 };
                 for line in text.lines() {
-                    if tx.send(line.to_string()).await.is_err() {
+                    let formatted = format_docker_log_line_wib(line);
+                    if tx.send(formatted).await.is_err() {
                         return;
                     }
                 }
@@ -497,5 +614,124 @@ impl ContainerRuntime for DockerRuntime {
             net_rx_bytes,
             net_tx_bytes,
         })
+    }
+}
+
+fn is_hms_pattern(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 8
+        && b[0].is_ascii_digit()
+        && b[1].is_ascii_digit()
+        && b[2] == b':'
+        && b[3].is_ascii_digit()
+        && b[4].is_ascii_digit()
+        && b[5] == b':'
+        && b[6].is_ascii_digit()
+        && b[7].is_ascii_digit()
+}
+
+fn leading_ansi_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() && bytes[i] == 0x1B && bytes[i + 1] == b'[' {
+        let mut j = i + 2;
+        while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b';') {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'm' {
+            i = j + 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// Converts a Docker `timestamps: true` log line (`<RFC3339> <content>`) into WIB (UTC+7),
+/// rewriting the leading Minecraft/Log4j2 bracketed timestamp while preserving ANSI codes.
+pub fn format_docker_log_line_wib(raw_line: &str) -> String {
+    let Some((ts_str, content)) = raw_line.split_once(' ') else {
+        return raw_line.to_string();
+    };
+    let Ok(dt_utc) = DateTime::parse_from_rfc3339(ts_str) else {
+        return raw_line.to_string();
+    };
+
+    let wib_offset = FixedOffset::east_opt(7 * 3600).expect("valid +07:00 offset");
+    let dt_wib = dt_utc.with_timezone(&wib_offset);
+
+    let ansi_end = leading_ansi_len(content);
+    let prefix = &content[..ansi_end];
+    let rest = &content[ansi_end..];
+
+    if rest.starts_with('[')
+        && let Some(close_rel) = rest[1..].find(']')
+    {
+        let close_idx = 1 + close_rel;
+        if close_idx <= 32 {
+            let inner = &rest[1..close_idx];
+            let after = &rest[close_idx + 1..];
+
+            // Vanilla/Paper/Spigot/Fabric: [HH:MM:SS]
+            if is_hms_pattern(inner) {
+                let wib_hms = dt_wib.format("%H:%M:%S");
+                return format!("{prefix}[{wib_hms}]{after}");
+            }
+
+            // Forge/NeoForge Log4j2: [DDMonYYYY HH:MM:SS] or [DDMonYYYY HH:MM:SS.mmm]
+            if inner.len() >= 18 && inner.as_bytes().get(9) == Some(&b' ') {
+                let date_part = &inner[..9];
+                let time_full = &inner[10..];
+                let (hms_part, frac_part) = if time_full.len() >= 8 {
+                    (&time_full[..8], &time_full[8..])
+                } else {
+                    (time_full, "")
+                };
+                if date_part.chars().all(|c| c.is_ascii_alphanumeric()) && is_hms_pattern(hms_part) {
+                    let wib_dt = dt_wib.format("%d%b%Y %H:%M:%S");
+                    return format!("{prefix}[{wib_dt}{frac_part}]{after}");
+                }
+            }
+        }
+    }
+
+    content.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_docker_logs_to_wib_preserving_ansi_and_traces() {
+        let paper = "2026-12-07T12:32:25.123456789Z [12:32:25] [Server thread/INFO]: NekoMorie left the game";
+        assert_eq!(
+            format_docker_log_line_wib(paper),
+            "[19:32:25] [Server thread/INFO]: NekoMorie left the game"
+        );
+
+        let ansi = "2026-12-07T12:32:25Z \x1b[32m[12:32:25] [Server thread/INFO]: Done!\x1b[0m";
+        assert_eq!(
+            format_docker_log_line_wib(ansi),
+            "\x1b[32m[19:32:25] [Server thread/INFO]: Done!\x1b[0m"
+        );
+
+        let midnight = "2026-12-07T18:15:09Z [18:15:09] [Server thread/INFO]: Late night";
+        assert_eq!(
+            format_docker_log_line_wib(midnight),
+            "[01:15:09] [Server thread/INFO]: Late night"
+        );
+
+        let forge = "2026-12-07T18:32:25.456Z [07Dec2026 18:32:25.456] [Server thread/INFO] [minecraft/DedicatedServer]: Booting";
+        assert_eq!(
+            format_docker_log_line_wib(forge),
+            "[08Dec2026 01:32:25.456] [Server thread/INFO] [minecraft/DedicatedServer]: Booting"
+        );
+
+        let stack = "2026-12-07T12:32:25Z \tat net.minecraft.server.MinecraftServer.runServer(MinecraftServer.java:665)";
+        assert_eq!(
+            format_docker_log_line_wib(stack),
+            "\tat net.minecraft.server.MinecraftServer.runServer(MinecraftServer.java:665)"
+        );
     }
 }

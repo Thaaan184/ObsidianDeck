@@ -28,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list_servers).post(create_server))
         .route("/{id}", get(get_server).patch(rename_server).delete(delete_server))
         .route("/{id}/network", patch(update_server_network))
+        .route("/{id}/sleep", patch(update_server_sleep))
         .route("/{id}/power", post(power_server))
         .route("/{id}/command", post(send_server_command))
         .route("/{id}/ws", get(server_console_ws))
@@ -40,8 +41,8 @@ pub fn router() -> Router<AppState> {
         .nest("/{id}/world", crate::routes::world::router())
 }
 
-const SERVER_SELECT_COLS: &str =
-    "id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at, public_address, bedrock_enabled, bedrock_port, bedrock_public_address";
+pub(crate) const SERVER_SELECT_COLS: &str =
+    "id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, auto_sleep_idle_minutes, sleep_motd, starting_motd, sleep_proxy_container_id, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at, public_address, bedrock_enabled, bedrock_port, bedrock_public_address";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub(crate) struct ServerRow {
@@ -57,6 +58,10 @@ pub(crate) struct ServerRow {
     pub(crate) status: String,
     pub(crate) container_id: Option<String>,
     pub(crate) auto_sleep_enabled: bool,
+    pub(crate) auto_sleep_idle_minutes: i64,
+    pub(crate) sleep_motd: String,
+    pub(crate) starting_motd: String,
+    pub(crate) sleep_proxy_container_id: Option<String>,
     pub(crate) jvm_preset: String,
     pub(crate) custom_jvm_args: String,
     pub(crate) docker_image: String,
@@ -106,6 +111,7 @@ pub enum PowerAction {
     Stop,
     Restart,
     Kill,
+    Sleep,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +185,9 @@ pub(crate) async fn require_server_perm(
 }
 
 async fn sync_server_runtime_status(state: &AppState, server: &mut ServerRow) {
+    if server.status == "sleeping" {
+        return;
+    }
     let Some(ref cid) = server.container_id else {
         return;
     };
@@ -256,7 +265,7 @@ async fn list_servers(
             .await?
     } else {
         sqlx::query_as::<_, ServerRow>(
-            "SELECT s.id, s.name, s.slug, s.software, s.mc_version, s.java_version, s.memory_mb, s.container_memory_mb, s.port, s.status, s.container_id, s.auto_sleep_enabled, s.jvm_preset, s.custom_jvm_args, s.docker_image, s.startup_jar, s.loader_version, s.last_exit_code, s.last_oom_killed, s.last_error, s.created_at, s.public_address, s.bedrock_enabled, s.bedrock_port, s.bedrock_public_address
+            "SELECT s.id, s.name, s.slug, s.software, s.mc_version, s.java_version, s.memory_mb, s.container_memory_mb, s.port, s.status, s.container_id, s.auto_sleep_enabled, s.auto_sleep_idle_minutes, s.sleep_motd, s.starting_motd, s.sleep_proxy_container_id, s.jvm_preset, s.custom_jvm_args, s.docker_image, s.startup_jar, s.loader_version, s.last_exit_code, s.last_oom_killed, s.last_error, s.created_at, s.public_address, s.bedrock_enabled, s.bedrock_port, s.bedrock_public_address
              FROM servers s
              INNER JOIN server_permissions sp ON sp.server_id = s.id
              WHERE sp.user_id = ?
@@ -483,6 +492,13 @@ async fn delete_server(
         .await?
         .ok_or_else(|| AppError::NotFound("Minecraft server not found.".to_string()))?;
 
+    crate::minecraft::sleep::cleanup_sleep_proxy(
+        &state,
+        &server.id,
+        server.sleep_proxy_container_id.as_deref(),
+    )
+    .await;
+
     if let Some(ref cid) = server.container_id {
         state.runtime.remove_container(cid).await?;
     }
@@ -654,6 +670,100 @@ async fn update_server_network(
     Ok(Json(serde_json::json!({ "server": updated })))
 }
 
+#[derive(Deserialize)]
+pub struct UpdateSleepSettingsRequest {
+    pub auto_sleep_enabled: bool,
+    pub auto_sleep_idle_minutes: i64,
+    pub sleep_motd: String,
+    pub starting_motd: String,
+}
+
+async fn update_server_sleep(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateSleepSettingsRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let perms = resolve_server_permissions(&state, &auth_user, &id).await?;
+    let needed = if perms.contains(&ServerPermission::ConfigEdit) {
+        ServerPermission::ConfigEdit
+    } else {
+        ServerPermission::StartupEdit
+    };
+    let _server = require_server_perm(&state, &auth_user, &id, needed).await?;
+
+    if !(5..=1440).contains(&payload.auto_sleep_idle_minutes) {
+        return Err(AppError::BadRequest(
+            "Auto-sleep idle timeout must be between 5 and 1440 minutes.".to_string(),
+        ));
+    }
+
+    let sleep_motd = payload.sleep_motd.replace("\r\n", "\n").trim().to_string();
+    let starting_motd = payload
+        .starting_motd
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string();
+    if sleep_motd.is_empty() || sleep_motd.len() > 256 {
+        return Err(AppError::BadRequest(
+            "Sleep MOTD must be between 1 and 256 characters.".to_string(),
+        ));
+    }
+    if starting_motd.is_empty() || starting_motd.len() > 256 {
+        return Err(AppError::BadRequest(
+            "Starting MOTD must be between 1 and 256 characters.".to_string(),
+        ));
+    }
+
+    sqlx::query(
+        "UPDATE servers
+         SET auto_sleep_enabled = ?, auto_sleep_idle_minutes = ?, sleep_motd = ?, starting_motd = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(if payload.auto_sleep_enabled { 1 } else { 0 })
+    .bind(payload.auto_sleep_idle_minutes)
+    .bind(&sleep_motd)
+    .bind(&starting_motd)
+    .bind(Utc::now().to_rfc3339())
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+
+    let select_q = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
+    let updated = sqlx::query_as::<_, ServerRow>(&select_q)
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+
+    if updated.status == "sleeping" {
+        let server_dir = state.config.data_dir.join("servers").join(&updated.id);
+        let state_doc = crate::minecraft::sleep::build_sleep_proxy_state(
+            &server_dir,
+            &updated,
+            "sleeping",
+        );
+        let _ = crate::minecraft::sleep::write_sleep_proxy_state(&server_dir, &state_doc).await;
+    }
+
+    record_audit(
+        &state.db,
+        Some(&auth_user.id),
+        &auth_user.username,
+        "servers.sleep_updated",
+        Some("server"),
+        Some(&id),
+        Some(serde_json::json!({
+            "auto_sleep_enabled": payload.auto_sleep_enabled,
+            "auto_sleep_idle_minutes": payload.auto_sleep_idle_minutes,
+        })),
+        extract_client_ip(&headers).as_deref(),
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({ "server": updated })))
+}
+
 fn detect_modloader_target(server_dir: &std::path::Path) -> Option<String> {
     for base in [
         server_dir.join("libraries/net/minecraftforge/forge"),
@@ -687,7 +797,15 @@ fn detect_modloader_target(server_dir: &std::path::Path) -> Option<String> {
     None
 }
 
-async fn start_server_container(state: &AppState, server: &mut ServerRow) -> AppResult<()> {
+pub(crate) async fn start_server_container(state: &AppState, server: &mut ServerRow) -> AppResult<()> {
+    crate::minecraft::sleep::cleanup_sleep_proxy(
+        state,
+        &server.id,
+        server.sleep_proxy_container_id.as_deref(),
+    )
+    .await;
+    server.sleep_proxy_container_id = None;
+
     if let Some(ref old_cid) = server.container_id {
         let _ = state.runtime.remove_container(old_cid).await;
     }
@@ -794,7 +912,7 @@ async fn start_server_container(state: &AppState, server: &mut ServerRow) -> App
     server.last_error = None;
 
     sqlx::query(
-        "UPDATE servers SET container_id = ?, status = 'online', last_oom_killed = 0, last_exit_code = NULL, last_error = NULL, updated_at = ? WHERE id = ?",
+        "UPDATE servers SET container_id = ?, sleep_proxy_container_id = NULL, status = 'online', last_oom_killed = 0, last_exit_code = NULL, last_error = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&container_id)
     .bind(Utc::now().to_rfc3339())
@@ -827,11 +945,18 @@ async fn power_server(
             "servers.power_start"
         }
         PowerAction::Stop => {
+            crate::minecraft::sleep::cleanup_sleep_proxy(
+                &state,
+                &server.id,
+                server.sleep_proxy_container_id.as_deref(),
+            )
+            .await;
+            server.sleep_proxy_container_id = None;
             if let Some(ref cid) = server.container_id {
                 state.runtime.stop_server(cid).await?;
             }
             server.status = "stopped".to_string();
-            sqlx::query("UPDATE servers SET status = 'stopped', updated_at = ? WHERE id = ?")
+            sqlx::query("UPDATE servers SET status = 'stopped', sleep_proxy_container_id = NULL, updated_at = ? WHERE id = ?")
                 .bind(Utc::now().to_rfc3339())
                 .bind(&server.id)
                 .execute(&state.db)
@@ -860,11 +985,18 @@ async fn power_server(
             "servers.power_restart"
         }
         PowerAction::Kill => {
+            crate::minecraft::sleep::cleanup_sleep_proxy(
+                &state,
+                &server.id,
+                server.sleep_proxy_container_id.as_deref(),
+            )
+            .await;
+            server.sleep_proxy_container_id = None;
             if let Some(ref cid) = server.container_id {
                 state.runtime.kill_server(cid).await?;
             }
             server.status = "stopped".to_string();
-            sqlx::query("UPDATE servers SET status = 'stopped', updated_at = ? WHERE id = ?")
+            sqlx::query("UPDATE servers SET status = 'stopped', sleep_proxy_container_id = NULL, updated_at = ? WHERE id = ?")
                 .bind(Utc::now().to_rfc3339())
                 .bind(&server.id)
                 .execute(&state.db)
@@ -877,6 +1009,22 @@ async fn power_server(
                 vec![],
             );
             "servers.power_kill"
+        }
+        PowerAction::Sleep => {
+            crate::minecraft::sleep::put_server_to_sleep(
+                &state,
+                &mut server,
+                &format!("Manual sleep by {}", auth_user.username),
+            )
+            .await?;
+            notify_panel_event(
+                &state,
+                AlertLevel::Info,
+                format!("Server Entered Sleep Mode: {}", server.name),
+                format!("Put to sleep by `{}`.", auth_user.username),
+                vec![],
+            );
+            "servers.power_sleep"
         }
     };
 
