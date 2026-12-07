@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
-  Check,
   Pencil,
   Play,
   RotateCw,
@@ -11,7 +10,6 @@ import {
   Skull,
   Square,
   Trash2,
-  X,
 } from 'lucide-react';
 import { ServerBackupsPanel } from '../components/ServerBackupsPanel';
 import { ServerContentHub } from '../components/ServerContentHub';
@@ -19,6 +17,7 @@ import { ServerCrashPanel } from '../components/ServerCrashPanel';
 import { ServerFileManager } from '../components/ServerFileManager';
 import { ServerPlayersManager } from '../components/ServerPlayersManager';
 import { ServerPropertiesEditor } from '../components/ServerPropertiesEditor';
+import { ServerWorldPanel } from '../components/ServerWorldPanel';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
 import { Dialog } from '../components/ui/Dialog';
@@ -56,6 +55,7 @@ type WorkspaceTab =
   | 'content'
   | 'files'
   | 'properties'
+  | 'world'
   | 'players'
   | 'backups'
   | 'crash'
@@ -91,9 +91,10 @@ export function ServerDetailPage({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteFiles, setDeleteFiles] = useState(true);
   const [deleting, setDeleting] = useState(false);
-  const [renaming, setRenaming] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [renameInput, setRenameInput] = useState('');
-  const [renameSaving, setRenameSaving] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   const [netJavaAddr, setNetJavaAddr] = useState('');
   const [netBedrockEnabled, setNetBedrockEnabled] = useState(false);
@@ -357,72 +358,21 @@ export function ServerDetailPage({
           </button>
 
           <div className="mt-1 flex flex-wrap items-center gap-3">
-            {renaming ? (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const next = renameInput.trim();
-                  if (next.length < 2 || next.length > 64) {
-                    setActionError('Server name must be between 2 and 64 characters.');
-                    return;
-                  }
-                  setActionError(null);
-                  setRenameSaving(true);
-                  try {
-                    const res = await api.renameServer(server.id, next);
-                    setServer(res.server);
-                    onTitleChange(res.server.name);
-                    setRenaming(false);
-                  } catch (err) {
-                    setActionError(err instanceof ApiError ? err.message : 'Unable to rename server.');
-                  } finally {
-                    setRenameSaving(false);
-                  }
+            <h1 className="text-page-title text-[var(--text-primary)]">{server.name}</h1>
+            {canEditConfig && (
+              <button
+                type="button"
+                aria-label="Rename server"
+                title="Rename server"
+                onClick={() => {
+                  setRenameInput(server.name);
+                  setRenameError(null);
+                  setRenameOpen(true);
                 }}
-                className="flex flex-wrap items-center gap-2"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
-                <input
-                  type="text"
-                  aria-label="New server name"
-                  minLength={2}
-                  maxLength={64}
-                  autoFocus
-                  value={renameInput}
-                  onChange={(e) => setRenameInput(e.target.value)}
-                  className="min-h-[38px] rounded-[8px] bg-[var(--bg-elevated)] px-3 text-[16px] font-semibold text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
-                />
-                <Button type="submit" variant="primary" size="sm" loading={renameSaving}>
-                  <Check size={14} aria-hidden="true" />
-                  <span>Save</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={renameSaving}
-                  onClick={() => setRenaming(false)}
-                >
-                  <X size={14} aria-hidden="true" />
-                </Button>
-              </form>
-            ) : (
-              <>
-                <h1 className="text-page-title text-[var(--text-primary)]">{server.name}</h1>
-                {canEditNetwork && (
-                  <button
-                    type="button"
-                    aria-label="Rename server"
-                    title="Rename server"
-                    onClick={() => {
-                      setRenameInput(server.name);
-                      setRenaming(true);
-                    }}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    <Pencil size={14} aria-hidden="true" />
-                  </button>
-                )}
-              </>
+                <Pencil size={14} aria-hidden="true" />
+              </button>
             )}
             <StatusBadge tone={badge.tone} label={badge.label} />
           </div>
@@ -525,6 +475,7 @@ export function ServerDetailPage({
             { id: 'content', label: 'Mods & Plugins' },
             ...(canReadFiles ? [{ id: 'files' as const, label: 'Files' }] : []),
             { id: 'properties', label: 'Properties' },
+            { id: 'world', label: 'World' },
             { id: 'players', label: 'Players' },
             ...(canManageBackups ? [{ id: 'backups' as const, label: 'Backups' }] : []),
             { id: 'crash', label: 'Crash Analyzer' },
@@ -744,6 +695,13 @@ export function ServerDetailPage({
           serverName={server.name}
           canEdit={canEditConfig}
         />
+      ) : workspaceTab === 'world' ? (
+        <ServerWorldPanel
+          serverId={server.id}
+          serverName={server.name}
+          canEdit={canEditConfig}
+          onWorldChanged={() => void loadDetail(true)}
+        />
       ) : workspaceTab === 'players' ? (
         <ServerPlayersManager serverId={server.id} canManage={canManagePlayers} />
       ) : workspaceTab === 'backups' ? (
@@ -883,6 +841,60 @@ export function ServerDetailPage({
             </Button>
           </div>
         </div>
+      </Dialog>
+
+      {/* Rename Server Modal */}
+      <Dialog
+        open={renameOpen}
+        onClose={() => !renaming && setRenameOpen(false)}
+        title="Rename Server"
+        description="Updates the display name in ObsidianDeck without touching files or restarting the server."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const trimmed = renameInput.trim();
+            if (trimmed.length < 2 || trimmed.length > 48) {
+              setRenameError('Server name must be between 2 and 48 characters.');
+              return;
+            }
+            setRenameError(null);
+            setRenaming(true);
+            try {
+              const res = await api.renameServer(server.id, trimmed);
+              setServer(res.server);
+              onTitleChange(res.server.name);
+              setRenameOpen(false);
+            } catch (err) {
+              setRenameError(err instanceof ApiError ? err.message : 'Unable to rename server.');
+            } finally {
+              setRenaming(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <FormField
+            label="New Server Name"
+            minLength={2}
+            maxLength={48}
+            required
+            value={renameInput}
+            onChange={(e) => setRenameInput(e.target.value)}
+          />
+          {renameError && (
+            <p role="alert" className="text-[13px] font-medium text-[var(--danger-text)]">
+              {renameError}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={renaming} onClick={() => setRenameOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={renaming}>
+              Save name
+            </Button>
+          </div>
+        </form>
       </Dialog>
     </div>
   );

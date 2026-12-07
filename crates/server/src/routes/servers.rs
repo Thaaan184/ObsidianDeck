@@ -37,6 +37,7 @@ pub fn router() -> Router<AppState> {
         .nest("/{id}/players", crate::routes::players::router())
         .nest("/{id}/backups", crate::routes::backups::router())
         .nest("/{id}/crash", crate::routes::crash::router())
+        .nest("/{id}/world", crate::routes::world::router())
 }
 
 const SERVER_SELECT_COLS: &str =
@@ -527,34 +528,33 @@ async fn rename_server(
     Path(id): Path<String>,
     Json(payload): Json<RenameServerRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let perms = resolve_server_permissions(&state, &auth_user, &id).await?;
-    let needed = if perms.contains(&ServerPermission::ConfigEdit) {
-        ServerPermission::ConfigEdit
-    } else {
-        ServerPermission::StartupEdit
-    };
-    let prev = require_server_perm(&state, &auth_user, &id, needed).await?;
+    let mut server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConfigEdit).await?;
 
-    let trimmed = payload.name.trim();
-    if trimmed.len() < 2 || trimmed.len() > 64 {
+    let new_name = payload.name.trim().to_string();
+    if new_name.len() < 2 || new_name.len() > 48 {
         return Err(AppError::BadRequest(
-            "Server name must be between 2 and 64 characters.".to_string(),
+            "Server name must be between 2 and 48 characters.".to_string(),
         ));
     }
 
-    sqlx::query("UPDATE servers SET name = ?, updated_at = ? WHERE id = ?")
-        .bind(trimmed)
+    let previous_name = server.name.clone();
+    let base_slug = slugify(&new_name);
+    let new_slug = if base_slug.is_empty() {
+        format!("mc-{}", &server.id[..8.min(server.id.len())])
+    } else {
+        base_slug
+    };
+
+    sqlx::query("UPDATE servers SET name = ?, slug = ?, updated_at = ? WHERE id = ?")
+        .bind(&new_name)
+        .bind(&new_slug)
         .bind(Utc::now().to_rfc3339())
-        .bind(&id)
+        .bind(&server.id)
         .execute(&state.db)
         .await?;
 
-    let query = format!("SELECT {SERVER_SELECT_COLS} FROM servers WHERE id = ?");
-    let mut updated = sqlx::query_as::<_, ServerRow>(&query)
-        .bind(&id)
-        .fetch_one(&state.db)
-        .await?;
-    sync_server_runtime_status(&state, &mut updated).await;
+    server.name = new_name.clone();
+    server.slug = new_slug;
 
     record_audit(
         &state.db,
@@ -562,13 +562,16 @@ async fn rename_server(
         &auth_user.username,
         "servers.renamed",
         Some("server"),
-        Some(&id),
-        Some(serde_json::json!({ "from": prev.name, "to": updated.name })),
+        Some(&server.id),
+        Some(serde_json::json!({
+            "previous_name": previous_name,
+            "new_name": new_name,
+        })),
         extract_client_ip(&headers).as_deref(),
     )
     .await;
 
-    Ok(Json(serde_json::json!({ "server": updated })))
+    Ok(Json(serde_json::json!({ "server": server })))
 }
 
 #[derive(Deserialize)]

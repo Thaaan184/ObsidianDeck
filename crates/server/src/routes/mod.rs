@@ -8,6 +8,7 @@ pub mod properties;
 pub mod servers;
 pub mod system;
 pub mod users;
+pub mod world;
 
 use axum::Router;
 use crate::AppState;

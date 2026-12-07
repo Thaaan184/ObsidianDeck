@@ -336,6 +336,16 @@ export interface MclogsUploadResult {
   raw_url: string;
 }
 
+export interface WorldInfoView {
+  level_name: string;
+  seed: string;
+  level_type: string;
+  world_exists: boolean;
+  nether_exists: boolean;
+  end_exists: boolean;
+  world_size_bytes: number;
+}
+
 export interface AuditLogEntry {
   id: number;
   actor_user_id: string | null;
@@ -699,6 +709,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(content ? { content } : {}),
     }),
+  getWorldInfo: (serverId: string) =>
+    request<{ world: WorldInfoView }>(`/servers/${serverId}/world`),
+  resetWorld: (
+    serverId: string,
+    payload: { seed: string; level_type?: string; create_backup_first: boolean },
+  ) =>
+    request<{ ok: boolean; level_name: string; seed: string; message: string }>(
+      `/servers/${serverId}/world/reset`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  uploadWorldZip: (serverId: string, file: File, backupFirst = true) =>
+    uploadMultipart<{ ok: boolean; level_name: string; files_extracted: number; message: string }>(
+      `/servers/${serverId}/world/upload?backup_first=${backupFirst ? 'true' : 'false'}`,
+      file,
+    ),
   hostTelemetry: (passive = false) =>
     request<{ host: HostTelemetry }>('/system/host', { passive }),
   auditLogs: (limit = 50) => request<{ logs: AuditLogEntry[] }>(`/system/audit?limit=${limit}`),

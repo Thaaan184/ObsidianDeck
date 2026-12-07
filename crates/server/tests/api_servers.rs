@@ -636,24 +636,6 @@ async fn m5_backups_crash_analyzer_and_settings_flow() {
         .unwrap()
         .to_string();
 
-    // Rename server in-place without deleting
-    let res = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("PATCH")
-                .uri(format!("/api/v1/servers/{server_id}"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::COOKIE, &owner_cookie)
-                .header("x-requested-with", "ObsidianDeck")
-                .body(Body::from(json!({"name": "M5 Renamed Realm"}).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(json_body(res).await["server"]["name"], "M5 Renamed Realm");
-
     // Seed world data & crash report on disk
     let srv_dir = dir.path().join("servers").join(&server_id);
     std::fs::create_dir_all(srv_dir.join("world")).unwrap();
@@ -817,4 +799,61 @@ async fn m5_backups_crash_analyzer_and_settings_flow() {
     let settings_res = json_body(res).await;
     assert_eq!(settings_res["settings"]["s3_configured"], true);
     assert_eq!(settings_res["endpoints"]["public_java_address"], "play.rawr.my.id");
+
+    // 6. Rename server + World info & reset with custom seed
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/servers/{server_id}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(json!({"name": "Renamed Realm"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json_body(res).await["server"]["name"], "Renamed Realm");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/servers/{server_id}/world/reset"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "seed": "42424242",
+                        "level_type": "minecraft:normal",
+                        "create_backup_first": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!srv_dir.join("world").exists());
+
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}/world"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let world_info = json_body(res).await["world"].clone();
+    assert_eq!(world_info["seed"], "42424242");
+    assert_eq!(world_info["world_exists"], false);
 }
