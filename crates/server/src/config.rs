@@ -13,6 +13,7 @@ pub struct AppConfig {
     pub public_java_address: String,
     pub public_bedrock_address: String,
     pub session_idle_timeout_minutes: i64,
+    pub timezone: String,
     pub curseforge_api_key: Option<String>,
 }
 
@@ -41,6 +42,9 @@ impl AppConfig {
             .and_then(|v| v.trim().parse::<i64>().ok())
             .unwrap_or(30)
             .clamp(5, 1440);
+        let timezone = trim_non_empty_env("TZ")
+            .and_then(|raw| raw.parse::<chrono_tz::Tz>().ok().map(|tz| tz.name().to_string()))
+            .unwrap_or_else(|| "Asia/Jakarta".to_string());
         let curseforge_api_key = trim_non_empty_env("CURSEFORGE_API_KEY");
 
         Ok(Self {
@@ -54,6 +58,7 @@ impl AppConfig {
             public_java_address,
             public_bedrock_address,
             session_idle_timeout_minutes,
+            timezone,
             curseforge_api_key,
         })
     }
@@ -74,6 +79,7 @@ impl AppConfig {
             public_java_address: String::new(),
             public_bedrock_address: String::new(),
             session_idle_timeout_minutes: 30,
+            timezone: "Asia/Jakarta".to_string(),
             curseforge_api_key: None,
         }
     }

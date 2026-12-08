@@ -5,13 +5,17 @@ import { CopyButton } from './ui/CopyButton';
 import { ErrorState, LoadingSkeleton } from './ui/StateViews';
 import { StatusBadge } from './ui/StatusBadge';
 import { api, ApiError, formatBytes, type CrashAnalysisResult, type MclogsUploadResult } from '../lib/api';
-import { formatWibDateTime } from '../lib/time';
+import { DEFAULT_TIMEZONE, formatPanelDateTime } from '../lib/time';
 
 interface ServerCrashPanelProps {
   serverId: string;
+  timezone?: string;
 }
 
-export function ServerCrashPanel({ serverId }: ServerCrashPanelProps) {
+export function ServerCrashPanel({
+  serverId,
+  timezone = DEFAULT_TIMEZONE,
+}: ServerCrashPanelProps) {
   const [analysis, setAnalysis] = useState<CrashAnalysisResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +190,7 @@ export function ServerCrashPanel({ serverId }: ServerCrashPanelProps) {
                 <summary className="cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 text-[13px] font-medium text-[var(--text-primary)]">
                   <span className="font-mono-tabular">{r.file_name}</span>
                   <span className="text-[12px] text-[var(--text-muted)]">
-                    {formatBytes(r.size_bytes)} · {formatWibDateTime(r.modified_at)}
+                    {formatBytes(r.size_bytes)} · {formatPanelDateTime(r.modified_at, timezone)}
                   </span>
                 </summary>
                 <pre className="font-mono-tabular mt-3 max-h-[260px] overflow-auto overscroll-contain whitespace-pre-wrap text-[12px] text-[var(--text-muted)]">

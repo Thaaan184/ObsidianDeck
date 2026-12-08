@@ -36,6 +36,7 @@ pub struct ServerContainerSpec {
     pub bedrock_port: Option<u16>,
     pub container_memory_mb: i64,
     pub cmd: Vec<String>,
+    pub timezone: String,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +45,7 @@ pub struct SleepProxyContainerSpec {
     pub container_name: String,
     pub host_data_dir: String,
     pub host_port: u16,
+    pub timezone: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -82,6 +84,7 @@ pub trait ContainerRuntime: Send + Sync {
         &self,
         container_id: &str,
         tail: usize,
+        timezone: &str,
     ) -> AppResult<mpsc::Receiver<String>>;
     async fn stats_snapshot(&self, container_id: &str) -> AppResult<ContainerStatsSnapshot>;
 }

@@ -177,7 +177,7 @@ export function ServerWorldPanel({
           <div className="flex items-center gap-2">
             <RotateCcw size={16} className="text-[var(--accent-text)]" aria-hidden="true" />
             <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
-              Reset World / Ganti Seed
+              Reset World / Change Seed
             </h3>
           </div>
           <p className="mt-1 text-[13px] text-[var(--text-muted)]">
@@ -186,8 +186,8 @@ export function ServerWorldPanel({
 
           <div className="mt-4 space-y-4">
             <FormField
-              label="World Seed (kosongkan untuk random)"
-              placeholder="-1234567890 atau text seed"
+              label="World Seed (leave blank for random)"
+              placeholder="-1234567890 or text seed"
               disabled={!canEdit}
               className="font-mono-tabular"
               value={seedInput}

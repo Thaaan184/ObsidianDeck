@@ -145,11 +145,16 @@ async fn start_proxy_for_server(state: &AppState, server: &mut ServerRow) -> App
         .to_string_lossy()
         .into_owned();
 
+    let panel_timezone = crate::settings::load_panel_settings(&state.db, &state.config)
+        .await
+        .timezone;
+
     let spec = SleepProxyContainerSpec {
         server_id: server.id.clone(),
         container_name: format!("obsidiandeck-sleep-{}", &server.id[..8.min(server.id.len())]),
         host_data_dir: host_dir,
         host_port: server.port as u16,
+        timezone: panel_timezone,
     };
 
     let proxy_cid = state.runtime.create_and_start_sleep_proxy(&spec).await?;

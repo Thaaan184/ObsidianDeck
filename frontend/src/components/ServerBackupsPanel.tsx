@@ -13,15 +13,21 @@ import {
   type BackupRecordItem,
   type BackupScheduleItem,
 } from '../lib/api';
-import { formatWibDateTime } from '../lib/time';
+import { formatPanelDateTime, formatTimezoneBadge, DEFAULT_TIMEZONE } from '../lib/time';
 
 interface ServerBackupsPanelProps {
   serverId: string;
   serverName: string;
+  timezone?: string;
   onRestored: () => void;
 }
 
-export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerBackupsPanelProps) {
+export function ServerBackupsPanel({
+  serverId,
+  serverName,
+  timezone = DEFAULT_TIMEZONE,
+  onRestored,
+}: ServerBackupsPanelProps) {
   const [backups, setBackups] = useState<BackupRecordItem[]>([]);
   const [schedule, setSchedule] = useState<BackupScheduleItem | null>(null);
   const [s3Configured, setS3Configured] = useState(false);
@@ -128,13 +134,14 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
         schedule_times: schedTimes,
       });
       setSchedule(res.schedule);
+      const activeTz = res.schedule.timezone || timezone;
       setNotice({
         tone: 'ok',
         text: res.schedule.enabled
           ? res.schedule.schedule_mode === 'daily'
-            ? `Auto backup aktif pada jam ${res.schedule.schedule_times.join(', ')} WIB (simpan ${res.schedule.retention_count} backup).`
-            : `Auto backup aktif setiap ${res.schedule.interval_minutes} menit (simpan ${res.schedule.retention_count} backup).`
-          : 'Jadwal auto backup dijeda.',
+            ? `Automatic backups enabled at ${res.schedule.schedule_times.join(', ')} (${formatTimezoneBadge(activeTz)}, keep ${res.schedule.retention_count}).`
+            : `Automatic backups enabled every ${res.schedule.interval_minutes} minutes (keep ${res.schedule.retention_count}).`
+          : 'Automatic backup schedule paused.',
       });
     } catch (err) {
       setNotice({
@@ -256,7 +263,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
             <div className="flex items-center gap-2">
               <Clock size={16} className="text-[var(--accent-text)]" aria-hidden="true" />
               <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
-                Automated Backup Schedule (WIB)
+                Automated Backup Schedule
               </h2>
             </div>
             <StatusBadge
@@ -265,7 +272,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
             />
           </div>
           <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-            Default 1x / 24 jam (03:00 WIB). Pilih jam spesifik atau interval menit untuk flush &amp; snapshot otomatis.
+            Defaults to 1x every 24h (03:00 in <span className="font-mono-tabular">{formatTimezoneBadge(timezone)}</span>). Pick specific daily times or a fixed minute interval.
           </p>
 
           <form onSubmit={handleSaveSchedule} className="mt-4 space-y-4">
@@ -276,7 +283,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                 onChange={(e) => setSchedEnabled(e.target.checked)}
                 className="h-4 w-4 rounded accent-[var(--accent)]"
               />
-              <span>Aktifkan auto backup terjadwal</span>
+              <span>Enable automatic backup scheduler</span>
             </label>
 
             <SegmentedTabs
@@ -284,37 +291,37 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
               value={schedMode}
               onChange={setSchedMode}
               items={[
-                { id: 'daily', label: 'Jam Harian (WIB)' },
-                { id: 'interval', label: 'Interval (Menit)' },
+                { id: 'daily', label: 'Daily Times' },
+                { id: 'interval', label: 'Interval (Minutes)' },
               ]}
             />
 
             {schedMode === 'daily' ? (
               <div className="space-y-3 rounded-[10px] bg-[var(--bg-elevated)] p-3.5 shadow-[inset_0_0_0_1px_var(--ring-subtle)]">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11.5px] font-medium text-[var(--text-muted)] mr-1">
-                    Preset:
+                  <span className="mr-1 text-[11.5px] font-medium text-[var(--text-muted)]">
+                    Presets:
                   </span>
                   <button
                     type="button"
                     onClick={() => setSchedTimes(['03:00'])}
                     className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
                   >
-                    1x/24j (03:00)
+                    1x / 24h (03:00)
                   </button>
                   <button
                     type="button"
                     onClick={() => setSchedTimes(['03:00', '15:00'])}
                     className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
                   >
-                    2x/24j (03:00 &amp; 15:00)
+                    2x / 24h (03:00 &amp; 15:00)
                   </button>
                   <button
                     type="button"
                     onClick={() => setSchedTimes(['00:00', '06:00', '12:00', '18:00'])}
                     className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
                   >
-                    4x/24j (tiap 6 jam)
+                    4x / 24h (every 6h)
                   </button>
                 </div>
 
@@ -324,7 +331,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                       htmlFor="backup-time-picker"
                       className="block pb-1 text-[12px] font-medium text-[var(--text-muted)]"
                     >
-                      Pilih Jam (WIB)
+                      Select Time ({formatTimezoneBadge(timezone)})
                     </label>
                     <input
                       id="backup-time-picker"
@@ -342,7 +349,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                     onClick={handleAddTimeSlot}
                   >
                     <Plus size={13} aria-hidden="true" />
-                    <span>Tambah Jam</span>
+                    <span>Add time</span>
                   </Button>
                 </div>
 
@@ -352,11 +359,11 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                       key={slot}
                       className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-tint)] px-3 py-1 font-mono-tabular text-[12px] font-semibold text-[var(--accent-text)]"
                     >
-                      <span>{slot} WIB</span>
+                      <span>{slot}</span>
                       {schedTimes.length > 1 && (
                         <button
                           type="button"
-                          aria-label={`Hapus jam ${slot}`}
+                          aria-label={`Remove time ${slot}`}
                           onClick={() => handleRemoveTimeSlot(slot)}
                           className="rounded-full p-0.5 hover:bg-black/15"
                         >
@@ -370,7 +377,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
             ) : (
               <div className="space-y-2">
                 <FormField
-                  label="Interval (menit — default 1440 = 24 jam)"
+                  label="Interval (minutes — default 1440 = 24 hours)"
                   type="number"
                   min={15}
                   max={10080}
@@ -380,9 +387,9 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                 />
                 <div className="flex flex-wrap gap-1.5">
                   {[
-                    { label: '6 jam', mins: 360 },
-                    { label: '12 jam', mins: 720 },
-                    { label: '24 jam', mins: 1440 },
+                    { label: '6 hours', mins: 360 },
+                    { label: '12 hours', mins: 720 },
+                    { label: '24 hours', mins: 1440 },
                   ].map((opt) => (
                     <button
                       key={opt.mins}
@@ -424,9 +431,9 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
 
             {schedule?.next_run_at && (
               <p className="text-[12px] text-[var(--text-muted)]">
-                Jadwal berikutnya:{' '}
+                Next run:{' '}
                 <span className="font-mono-tabular text-[var(--text-primary)]">
-                  {formatWibDateTime(schedule.next_run_at)}
+                  {formatPanelDateTime(schedule.next_run_at, timezone)}
                 </span>
               </p>
             )}
@@ -478,7 +485,7 @@ export function ServerBackupsPanel({ serverId, serverName, onRestored }: ServerB
                     <span className="font-mono-tabular">{b.file_name}</span>
                     <span>{formatBytes(b.size_bytes)}</span>
                     <span className="font-mono-tabular">sha256:{b.sha256.slice(0, 12)}</span>
-                    <span>{formatWibDateTime(b.created_at)}</span>
+                    <span>{formatPanelDateTime(b.created_at, timezone)}</span>
                   </div>
                 </div>
 

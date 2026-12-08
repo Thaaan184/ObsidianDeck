@@ -98,8 +98,8 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
         tone: 'ok',
         text: isToggle
           ? action === 'whitelist_on'
-            ? 'Whitelist enforcement diaktifkan (white-list=true).'
-            : 'Whitelist enforcement dimatikan (white-list=false).'
+            ? 'Whitelist enforcement enabled (white-list=true).'
+            : 'Whitelist enforcement disabled (white-list=false).'
           : res.dispatched_live
             ? `Sent command '${action}' for ${clean} to live server console.`
             : `Updated ${clean} (${action}) directly in server records.`,
@@ -255,11 +255,11 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
       {subTab === 'online' &&
         (onlinePlayers.length === 0 ? (
           <EmptyState
-            title={data.online ? 'Tidak ada player yang sedang online' : 'Server sedang tidak online'}
+            title={data.online ? 'No players currently online' : 'Server is not online'}
             description={
               data.online
-                ? 'Player yang sedang aktif bermain di server akan muncul otomatis di sini.'
-                : 'Nyalakan server untuk melihat daftar player yang sedang online.'
+                ? 'Players actively connected to the server will appear here automatically.'
+                : 'Start the server to view currently online players.'
             }
           />
         ) : (
@@ -325,8 +325,8 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
       {subTab === 'offline' &&
         (offlinePlayers.length === 0 ? (
           <EmptyState
-            title="Belum ada player offline tercatat"
-            description="Player yang pernah join dan sedang offline akan tampil di sini (dari usercache.json)."
+            title="No offline players recorded yet"
+            description="Players who have joined previously and are currently offline appear here (from usercache.json)."
           />
         ) : (
           <div className="surface-card divide-y divide-[var(--ring-subtle)]">
@@ -383,8 +383,8 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
               />
               <span className="text-[12.5px] text-[var(--text-muted)]">
                 {data.whitelist_enabled
-                  ? 'Hanya player di daftar whitelist yang diizinkan masuk.'
-                  : 'Semua player bisa join kecuali yang dibanned.'}
+                  ? 'Only players on the whitelist are allowed to join.'
+                  : 'All players can join unless banned.'}
               </span>
             </div>
             {canManage && (
@@ -445,7 +445,7 @@ export function ServerPlayersManager({ serverId, canManage }: ServerPlayersManag
 
       {subTab === 'banned' &&
         (data.banned.length === 0 ? (
-          <EmptyState title="Blacklist (Banned) kosong" description="Player yang diban akan muncul di sini beserta alasan dan admin pemberi ban." />
+          <EmptyState title="Blacklist (Banned) is empty" description="Banned players appear here along with reason and issuer." />
         ) : (
           <div className="surface-card divide-y divide-[var(--ring-subtle)]">
             {data.banned.map((entry) => (

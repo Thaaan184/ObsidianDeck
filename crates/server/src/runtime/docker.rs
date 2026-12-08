@@ -7,7 +7,8 @@ use bollard::container::{
 use bollard::image::CreateImageOptions;
 use bollard::models::{HostConfig, PortBinding};
 use bollard::Docker;
-use chrono::{DateTime, FixedOffset};
+use chrono::DateTime;
+use chrono_tz::Tz;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -222,7 +223,14 @@ impl ContainerRuntime for DockerRuntime {
             user: Some(container_user),
             env: Some(vec![
                 "HOME=/data".to_string(),
-                "TZ=Asia/Jakarta".to_string(),
+                format!(
+                    "TZ={}",
+                    if spec.timezone.trim().is_empty() {
+                        "Asia/Jakarta"
+                    } else {
+                        spec.timezone.trim()
+                    }
+                ),
             ]),
             working_dir: Some("/data".to_string()),
             open_stdin: Some(true),
@@ -340,7 +348,14 @@ impl ContainerRuntime for DockerRuntime {
                 "/data/.wake-request".to_string(),
             ]),
             user: Some(container_user),
-            env: Some(vec!["TZ=Asia/Jakarta".to_string()]),
+            env: Some(vec![format!(
+                "TZ={}",
+                if spec.timezone.trim().is_empty() {
+                    "Asia/Jakarta"
+                } else {
+                    spec.timezone.trim()
+                }
+            )]),
             working_dir: Some("/data".to_string()),
             labels: Some(labels),
             exposed_ports: Some(exposed_ports),
@@ -523,9 +538,14 @@ impl ContainerRuntime for DockerRuntime {
         &self,
         container_id: &str,
         tail: usize,
+        timezone: &str,
     ) -> AppResult<mpsc::Receiver<String>> {
         let docker = self.require_docker()?.clone();
         let container_id = container_id.to_string();
+        let tz: Tz = timezone
+            .trim()
+            .parse::<Tz>()
+            .unwrap_or(chrono_tz::Asia::Jakarta);
         let (tx, rx) = mpsc::channel(256);
 
         tokio::spawn(async move {
@@ -552,7 +572,7 @@ impl ContainerRuntime for DockerRuntime {
                     | LogOutput::StdIn { message } => String::from_utf8_lossy(&message).into_owned(),
                 };
                 for line in text.lines() {
-                    let formatted = format_docker_log_line_wib(line);
+                    let formatted = format_docker_log_line_tz(line, tz);
                     if tx.send(formatted).await.is_err() {
                         return;
                     }
@@ -647,9 +667,10 @@ fn leading_ansi_len(s: &str) -> usize {
     i
 }
 
-/// Converts a Docker `timestamps: true` log line (`<RFC3339> <content>`) into WIB (UTC+7),
-/// rewriting the leading Minecraft/Log4j2 bracketed timestamp while preserving ANSI codes.
-pub fn format_docker_log_line_wib(raw_line: &str) -> String {
+/// Converts a Docker `timestamps: true` log line (`<RFC3339> <content>`) into the target
+/// IANA timezone `tz`, rewriting the leading Minecraft/Log4j2 bracketed timestamp while
+/// preserving ANSI codes.
+pub fn format_docker_log_line_tz(raw_line: &str, tz: Tz) -> String {
     let Some((ts_str, content)) = raw_line.split_once(' ') else {
         return raw_line.to_string();
     };
@@ -657,8 +678,7 @@ pub fn format_docker_log_line_wib(raw_line: &str) -> String {
         return raw_line.to_string();
     };
 
-    let wib_offset = FixedOffset::east_opt(7 * 3600).expect("valid +07:00 offset");
-    let dt_wib = dt_utc.with_timezone(&wib_offset);
+    let dt_local = dt_utc.with_timezone(&tz);
 
     let ansi_end = leading_ansi_len(content);
     let prefix = &content[..ansi_end];
@@ -674,8 +694,8 @@ pub fn format_docker_log_line_wib(raw_line: &str) -> String {
 
             // Vanilla/Paper/Spigot/Fabric: [HH:MM:SS]
             if is_hms_pattern(inner) {
-                let wib_hms = dt_wib.format("%H:%M:%S");
-                return format!("{prefix}[{wib_hms}]{after}");
+                let local_hms = dt_local.format("%H:%M:%S");
+                return format!("{prefix}[{local_hms}]{after}");
             }
 
             // Forge/NeoForge Log4j2: [DDMonYYYY HH:MM:SS] or [DDMonYYYY HH:MM:SS.mmm]
@@ -688,8 +708,8 @@ pub fn format_docker_log_line_wib(raw_line: &str) -> String {
                     (time_full, "")
                 };
                 if date_part.chars().all(|c| c.is_ascii_alphanumeric()) && is_hms_pattern(hms_part) {
-                    let wib_dt = dt_wib.format("%d%b%Y %H:%M:%S");
-                    return format!("{prefix}[{wib_dt}{frac_part}]{after}");
+                    let local_dt = dt_local.format("%d%b%Y %H:%M:%S");
+                    return format!("{prefix}[{local_dt}{frac_part}]{after}");
                 }
             }
         }
@@ -703,34 +723,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_docker_logs_to_wib_preserving_ansi_and_traces() {
+    fn formats_docker_logs_to_tz_preserving_ansi_and_traces() {
+        let jkt = chrono_tz::Asia::Jakarta;
         let paper = "2026-12-07T12:32:25.123456789Z [12:32:25] [Server thread/INFO]: NekoMorie left the game";
         assert_eq!(
-            format_docker_log_line_wib(paper),
+            format_docker_log_line_tz(paper, jkt),
             "[19:32:25] [Server thread/INFO]: NekoMorie left the game"
         );
 
         let ansi = "2026-12-07T12:32:25Z \x1b[32m[12:32:25] [Server thread/INFO]: Done!\x1b[0m";
         assert_eq!(
-            format_docker_log_line_wib(ansi),
+            format_docker_log_line_tz(ansi, jkt),
             "\x1b[32m[19:32:25] [Server thread/INFO]: Done!\x1b[0m"
         );
 
         let midnight = "2026-12-07T18:15:09Z [18:15:09] [Server thread/INFO]: Late night";
         assert_eq!(
-            format_docker_log_line_wib(midnight),
+            format_docker_log_line_tz(midnight, jkt),
             "[01:15:09] [Server thread/INFO]: Late night"
         );
 
         let forge = "2026-12-07T18:32:25.456Z [07Dec2026 18:32:25.456] [Server thread/INFO] [minecraft/DedicatedServer]: Booting";
         assert_eq!(
-            format_docker_log_line_wib(forge),
+            format_docker_log_line_tz(forge, jkt),
             "[08Dec2026 01:32:25.456] [Server thread/INFO] [minecraft/DedicatedServer]: Booting"
+        );
+
+        let nyc = chrono_tz::America::New_York;
+        assert_eq!(
+            format_docker_log_line_tz(paper, nyc),
+            "[07:32:25] [Server thread/INFO]: NekoMorie left the game"
         );
 
         let stack = "2026-12-07T12:32:25Z \tat net.minecraft.server.MinecraftServer.runServer(MinecraftServer.java:665)";
         assert_eq!(
-            format_docker_log_line_wib(stack),
+            format_docker_log_line_tz(stack, jkt),
             "\tat net.minecraft.server.MinecraftServer.runServer(MinecraftServer.java:665)"
         );
     }

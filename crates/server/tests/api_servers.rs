@@ -1082,6 +1082,7 @@ async fn auto_sleep_daily_wib_backups_and_online_offline_players_flow() {
 
     // Start / Wake cleans up sleep proxy and sets online
     let res = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -1097,4 +1098,57 @@ async fn auto_sleep_daily_wib_backups_and_online_offline_players_flow() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(json_body(res).await["server"]["status"], "online");
     assert!(!srv_dir.join(".sleep-proxy.json").exists());
+
+    // 5. Panel IANA Timezone setting validation & persistence
+    let bad_tz = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/system/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_panel_url": "https://panel.rawr.my.id",
+                        "public_java_address": "mc.rawr.my.id",
+                        "public_bedrock_address": "",
+                        "session_idle_timeout_minutes": 30,
+                        "timezone": "Mars/Olympus_Mons"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_tz.status(), StatusCode::BAD_REQUEST);
+
+    let ok_tz = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/system/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_panel_url": "https://panel.rawr.my.id",
+                        "public_java_address": "mc.rawr.my.id",
+                        "public_bedrock_address": "",
+                        "session_idle_timeout_minutes": 30,
+                        "timezone": "Asia/Tokyo"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_tz.status(), StatusCode::OK);
+    let tz_body = json_body(ok_tz).await;
+    assert_eq!(tz_body["settings"]["timezone"], "Asia/Tokyo");
+    assert_eq!(tz_body["endpoints"]["timezone"], "Asia/Tokyo");
 }

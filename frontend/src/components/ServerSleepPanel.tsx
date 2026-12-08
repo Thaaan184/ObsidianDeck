@@ -207,13 +207,13 @@ export function ServerSleepPanel({
       setNotice({
         tone: 'ok',
         text: res.server.auto_sleep_enabled
-          ? `Auto-Sleep aktif: server akan tidur otomatis setelah ${res.server.auto_sleep_idle_minutes} menit tanpa player.`
-          : 'Konfigurasi Auto-Sleep disimpan (mode otomatis nonaktif).',
+          ? `Auto-Sleep enabled: server will sleep automatically after ${res.server.auto_sleep_idle_minutes} minutes with no players online.`
+          : 'Auto-Sleep settings saved (automatic sleep disabled).',
       });
     } catch (err) {
       setNotice({
         tone: 'err',
-        text: err instanceof ApiError ? err.message : 'Gagal menyimpan pengaturan Auto-Sleep.',
+        text: err instanceof ApiError ? err.message : 'Failed to save Auto-Sleep settings.',
       });
     } finally {
       setSaving(false);
@@ -239,8 +239,8 @@ export function ServerSleepPanel({
             />
           </div>
           <p className="text-[13px] text-[var(--text-muted)]">
-            Saat kosong selama batas waktu idle, container Minecraft dimatikan (RAM &amp; day count berhenti total) dan diganti proxy ringan di port{' '}
-            <code className="font-mono-tabular text-[var(--text-primary)]">{server.port}</code>. Begitu player klik join di Minecraft, server otomatis menyala lagi.
+            When empty past the idle timeout, the Minecraft container stops cleanly (freeing RAM and pausing day count) while a lightweight proxy listens on port{' '}
+            <code className="font-mono-tabular text-[var(--text-primary)]">{server.port}</code>. As soon as a player connects in Minecraft, the server boots automatically.
           </p>
         </div>
 
@@ -296,12 +296,12 @@ export function ServerSleepPanel({
               onChange={(e) => setEnabled(e.target.checked)}
               className="h-4 w-4 rounded accent-[var(--accent)]"
             />
-            <span>Aktifkan Auto-Sleep otomatis saat server kosong</span>
+            <span>Enable automatic sleep when server is empty</span>
           </label>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:items-end">
             <FormField
-              label="Idle Timeout (menit tanpa player)"
+              label="Idle Timeout (minutes with 0 players)"
               type="number"
               min={5}
               max={1440}
@@ -323,7 +323,7 @@ export function ServerSleepPanel({
                       : 'bg-[var(--bg-elevated)] text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  {mins} menit
+                  {mins} min
                 </button>
               ))}
             </div>
@@ -335,10 +335,10 @@ export function ServerSleepPanel({
           <section className="surface-card space-y-4 p-5 sm:p-6">
             <div>
               <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                MOTD Saat Server Sleep
+                Sleeping MOTD
               </h3>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Ditampilkan di daftar server Minecraft sebelum player klik Join.
+                Shown in the Minecraft multiplayer list while the server is sleeping.
               </p>
             </div>
 
@@ -382,10 +382,10 @@ export function ServerSleepPanel({
           <section className="surface-card space-y-4 p-5 sm:p-6">
             <div>
               <h3 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                MOTD Saat Server Mulai Menyala
+                Starting / Waking MOTD
               </h3>
               <p className="mt-0.5 text-[12.5px] text-[var(--text-muted)]">
-                Ditampilkan di layar disconnect &amp; server list setelah player memicu wake-up.
+                Shown on the disconnect screen and server list right after a player triggers wake-up.
               </p>
             </div>
 

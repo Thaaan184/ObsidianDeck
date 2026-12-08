@@ -814,6 +814,10 @@ pub(crate) async fn start_server_container(state: &AppState, server: &mut Server
     let preset = JvmPreset::parse(&server.jvm_preset).unwrap_or(JvmPreset::Aikar);
     let panel_server_dir = state.config.data_dir.join("servers").join(&server.id);
 
+    let panel_timezone = crate::settings::load_panel_settings(&state.db, &state.config)
+        .await
+        .timezone;
+
     let detected_target = if matches!(software, ServerSoftware::Forge | ServerSoftware::Neoforge) {
         detect_modloader_target(&panel_server_dir)
     } else {
@@ -828,6 +832,7 @@ pub(crate) async fn start_server_container(state: &AppState, server: &mut Server
             &server.custom_jvm_args,
             &target,
             software.is_proxy(),
+            &panel_timezone,
         )
     } else if matches!(software, ServerSoftware::Forge | ServerSoftware::Neoforge)
         && (server.startup_jar == "forge-installer.jar"
@@ -840,6 +845,7 @@ pub(crate) async fn start_server_container(state: &AppState, server: &mut Server
             &server.custom_jvm_args,
             "__MODLOADER_ARGS__",
             software.is_proxy(),
+            &panel_timezone,
         );
         // Strip trailing __MODLOADER_ARGS__ & nogui to reconstruct exec line dynamically after --installServer
         if let Some(pos) = base_cmd.iter().position(|t| t == "__MODLOADER_ARGS__") {
@@ -878,6 +884,7 @@ pub(crate) async fn start_server_container(state: &AppState, server: &mut Server
             &server.custom_jvm_args,
             &server.startup_jar,
             software.is_proxy(),
+            &panel_timezone,
         )
     };
 
@@ -902,6 +909,7 @@ pub(crate) async fn start_server_container(state: &AppState, server: &mut Server
         },
         container_memory_mb: server.container_memory_mb,
         cmd,
+        timezone: panel_timezone,
     };
 
     let container_id = state.runtime.create_and_start_server(&spec).await?;
@@ -1088,9 +1096,13 @@ async fn handle_console_ws(
         command: Option<String>,
     }
 
+    let panel_timezone = crate::settings::load_panel_settings(&state.db, &state.config)
+        .await
+        .timezone;
+
     let mut subscribed_cid: Option<String> = None;
     let mut log_rx = match server.container_id.as_deref() {
-        Some(cid) => match state.runtime.subscribe_logs(cid, 250).await {
+        Some(cid) => match state.runtime.subscribe_logs(cid, 250, &panel_timezone).await {
             Ok(rx) => {
                 subscribed_cid = Some(cid.to_string());
                 Some(rx)
@@ -1137,7 +1149,7 @@ async fn handle_console_ws(
                     sync_server_runtime_status(&state, &mut server).await;
                     if server.status == "online"
                         && (log_rx.is_none() || subscribed_cid.as_deref() != Some(cid.as_str()))
-                        && let Ok(rx) = state.runtime.subscribe_logs(&cid, 250).await
+                        && let Ok(rx) = state.runtime.subscribe_logs(&cid, 250, &panel_timezone).await
                     {
                         subscribed_cid = Some(cid.clone());
                         log_rx = Some(rx);

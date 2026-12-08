@@ -102,6 +102,7 @@ impl ContainerRuntime for MockRuntime {
                     bedrock_port: None,
                     container_memory_mb: 64,
                     cmd: vec!["sleep-proxy".to_string()],
+                    timezone: spec.timezone.clone(),
                 },
                 running: true,
                 exit_code: None,
@@ -187,6 +188,7 @@ impl ContainerRuntime for MockRuntime {
         &self,
         container_id: &str,
         tail: usize,
+        _timezone: &str,
     ) -> AppResult<mpsc::Receiver<String>> {
         let (backlog, mut rx_bcast) = {
             let guard = self.containers.lock().expect("mock runtime lock");

@@ -7,12 +7,22 @@ use crate::error::{AppError, AppResult};
 
 const PANEL_SETTINGS_KEY: &str = "panel_config";
 
+pub fn parse_timezone(raw: &str) -> AppResult<chrono_tz::Tz> {
+    let trimmed = raw.trim();
+    trimmed.parse::<chrono_tz::Tz>().map_err(|_| {
+        AppError::BadRequest(format!(
+            "Invalid IANA timezone '{trimmed}'. Example: Asia/Jakarta, UTC, America/New_York."
+        ))
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PanelSettings {
     pub public_panel_url: String,
     pub public_java_address: String,
     pub public_bedrock_address: String,
     pub session_idle_timeout_minutes: i64,
+    pub timezone: String,
     pub curseforge_api_key: Option<String>,
     pub discord_webhook_url: Option<String>,
     pub s3_endpoint: String,
@@ -28,6 +38,7 @@ pub struct PublicNetworkEndpoints {
     pub public_java_address: String,
     pub public_bedrock_address: String,
     pub session_idle_timeout_minutes: i64,
+    pub timezone: String,
 }
 
 impl PanelSettings {
@@ -37,6 +48,7 @@ impl PanelSettings {
             public_java_address: config.public_java_address.clone(),
             public_bedrock_address: config.public_bedrock_address.clone(),
             session_idle_timeout_minutes: config.session_idle_timeout_minutes.clamp(5, 1440),
+            timezone: config.timezone.clone(),
             curseforge_api_key: config.curseforge_api_key.clone(),
             discord_webhook_url: None,
             s3_endpoint: String::new(),
@@ -63,6 +75,7 @@ impl PanelSettings {
             public_java_address: self.public_java_address.clone(),
             public_bedrock_address: self.public_bedrock_address.clone(),
             session_idle_timeout_minutes: self.session_idle_timeout_minutes,
+            timezone: self.timezone.clone(),
         }
     }
 }
@@ -73,6 +86,7 @@ struct StoredPanelSettings {
     public_java_address: Option<String>,
     public_bedrock_address: Option<String>,
     session_idle_timeout_minutes: Option<i64>,
+    timezone: Option<String>,
     curseforge_api_key: Option<String>,
     discord_webhook_url: Option<String>,
     s3_endpoint: Option<String>,
@@ -111,6 +125,11 @@ pub async fn load_panel_settings(pool: &SqlitePool, config: &AppConfig) -> Panel
     }
     if let Some(mins) = stored.session_idle_timeout_minutes {
         base.session_idle_timeout_minutes = mins.clamp(5, 1440);
+    }
+    if let Some(tz_raw) = stored.timezone
+        && let Ok(tz) = tz_raw.trim().parse::<chrono_tz::Tz>()
+    {
+        base.timezone = tz.name().to_string();
     }
     if stored.curseforge_api_key.is_some() {
         base.curseforge_api_key = stored
@@ -155,6 +174,12 @@ pub async fn save_panel_settings(pool: &SqlitePool, settings: &PanelSettings) ->
         public_java_address: settings.public_java_address.trim().to_string(),
         public_bedrock_address: settings.public_bedrock_address.trim().to_string(),
         session_idle_timeout_minutes: settings.session_idle_timeout_minutes.clamp(5, 1440),
+        timezone: settings
+            .timezone
+            .trim()
+            .parse::<chrono_tz::Tz>()
+            .map(|tz| tz.name().to_string())
+            .unwrap_or_else(|_| "Asia/Jakarta".to_string()),
         curseforge_api_key: settings
             .curseforge_api_key
             .as_ref()

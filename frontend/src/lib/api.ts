@@ -103,6 +103,7 @@ export interface PublicNetworkEndpoints {
   public_java_address: string;
   public_bedrock_address: string;
   session_idle_timeout_minutes: number;
+  timezone: string;
 }
 
 export interface PanelSettingsView extends PublicNetworkEndpoints {
@@ -769,6 +770,7 @@ export const api = {
     public_java_address: string;
     public_bedrock_address: string;
     session_idle_timeout_minutes: number;
+    timezone?: string;
     curseforge_api_key?: string;
     discord_webhook_url?: string;
     s3_endpoint?: string;

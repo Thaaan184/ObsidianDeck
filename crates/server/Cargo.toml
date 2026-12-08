@@ -11,6 +11,7 @@ axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
 base32 = "0.5"
 bollard = "0.18"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 cookie = "0.18"
 futures-util = "0.3"
 hex = "0.4"

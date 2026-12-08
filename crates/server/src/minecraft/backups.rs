@@ -3,7 +3,8 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, NaiveTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use hmac::{Hmac, Mac};
 use reqwest::{Client, Method};
 use serde::{Deserialize, Serialize};
@@ -35,8 +36,10 @@ pub struct BackupRecord {
     pub created_at: String,
 }
 
-fn wib_offset() -> FixedOffset {
-    FixedOffset::east_opt(7 * 3600).expect("valid +07:00 offset")
+fn resolve_tz_or_default(raw: &str) -> Tz {
+    raw.trim()
+        .parse::<Tz>()
+        .unwrap_or(chrono_tz::Asia::Jakarta)
 }
 
 fn default_interval_minutes() -> i64 {
@@ -123,12 +126,12 @@ pub fn parse_and_normalize_times(raw: &[String]) -> AppResult<Vec<String>> {
         let trimmed = entry.trim();
         let Some((h_str, m_str)) = trimmed.split_once(':') else {
             return Err(AppError::BadRequest(format!(
-                "Invalid time slot '{trimmed}'. Expected HH:MM (24-hour WIB)."
+                "Invalid time slot '{trimmed}'. Expected HH:MM (24-hour format)."
             )));
         };
         if h_str.len() != 2 || m_str.len() != 2 {
             return Err(AppError::BadRequest(format!(
-                "Invalid time slot '{trimmed}'. Expected HH:MM (24-hour WIB)."
+                "Invalid time slot '{trimmed}'. Expected HH:MM (24-hour format)."
             )));
         }
         let hour: u32 = h_str.parse().map_err(|_| {
@@ -152,10 +155,9 @@ pub fn parse_and_normalize_times(raw: &[String]) -> AppResult<Vec<String>> {
         .collect())
 }
 
-pub fn compute_next_run_wib(now_utc: DateTime<Utc>, times: &[String]) -> DateTime<Utc> {
-    let wib = wib_offset();
-    let now_wib = now_utc.with_timezone(&wib);
-    let today = now_wib.date_naive();
+pub fn compute_next_run_tz(now_utc: DateTime<Utc>, times: &[String], tz: Tz) -> DateTime<Utc> {
+    let now_local = now_utc.with_timezone(&tz);
+    let today = now_local.date_naive();
 
     let mut parsed_times: Vec<NaiveTime> = times
         .iter()
@@ -169,8 +171,8 @@ pub fn compute_next_run_wib(now_utc: DateTime<Utc>, times: &[String]) -> DateTim
 
     for t in &parsed_times {
         let naive_dt = today.and_time(*t);
-        if let Some(candidate) = wib.from_local_datetime(&naive_dt).single()
-            && candidate > now_wib
+        if let Some(candidate) = tz.from_local_datetime(&naive_dt).earliest()
+            && candidate > now_local
         {
             return candidate.with_timezone(&Utc);
         }
@@ -179,10 +181,46 @@ pub fn compute_next_run_wib(now_utc: DateTime<Utc>, times: &[String]) -> DateTim
     let tomorrow = today.succ_opt().unwrap_or(today);
     let first = parsed_times[0];
     let tomorrow_dt = tomorrow.and_time(first);
-    wib.from_local_datetime(&tomorrow_dt)
-        .single()
+    tz.from_local_datetime(&tomorrow_dt)
+        .earliest()
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|| now_utc + ChronoDuration::hours(24))
+}
+
+pub async fn recalculate_daily_schedules_for_timezone(
+    pool: &sqlx::SqlitePool,
+    tz_name: &str,
+) -> AppResult<()> {
+    let tz = resolve_tz_or_default(tz_name);
+    let rows = sqlx::query_as::<_, (String, bool, String)>(
+        "SELECT server_id, enabled, schedule_times FROM backup_schedules WHERE schedule_mode = 'daily'",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let now = Utc::now();
+    let now_iso = now.to_rfc3339();
+    for (server_id, enabled, times_json) in rows {
+        let times = serde_json::from_str::<Vec<String>>(&times_json)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| vec!["03:00".to_string()]);
+        let next_run = if enabled {
+            Some(compute_next_run_tz(now, &times, tz).to_rfc3339())
+        } else {
+            None
+        };
+        sqlx::query(
+            "UPDATE backup_schedules SET timezone = ?, next_run_at = ?, updated_at = ? WHERE server_id = ?",
+        )
+        .bind(tz.name())
+        .bind(&next_run)
+        .bind(&now_iso)
+        .bind(&server_id)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
 }
 
 pub fn server_data_dir(config: &AppConfig, server_id: &str) -> PathBuf {
@@ -580,12 +618,13 @@ pub async fn create_server_backup(
     let backup_id = Uuid::new_v4().to_string();
     let short_id = &backup_id[..8];
     let now = Utc::now();
-    let now_wib = now.with_timezone(&wib_offset());
+    let tz = resolve_tz_or_default(&settings.timezone);
+    let now_local = now.with_timezone(&tz);
     let file_name = format!("{}-{short_id}.tar.zst", now.format("%Y%m%d-%H%M%S"));
     let display_name = name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("Backup {}", now_wib.format("%Y-%m-%d %H:%M WIB")));
+        .unwrap_or_else(|| format!("Backup {} ({})", now_local.format("%Y-%m-%d %H:%M"), tz.name()));
 
     let server_dir = server_data_dir(&state.config, server_id);
     let archive_path = safe_backup_file_path(&state.config, server_id, &file_name)?;
@@ -770,6 +809,8 @@ pub async fn get_or_default_schedule(
     .fetch_optional(&state.db)
     .await?;
 
+    let default_tz = load_panel_settings(&state.db, &state.config).await.timezone;
+
     Ok(existing
         .map(BackupScheduleRecord::from)
         .unwrap_or_else(|| BackupScheduleRecord {
@@ -780,7 +821,7 @@ pub async fn get_or_default_schedule(
             upload_to_s3: false,
             schedule_mode: "daily".to_string(),
             schedule_times: vec!["03:00".to_string()],
-            timezone: "Asia/Jakarta".to_string(),
+            timezone: default_tz,
             last_run_at: None,
             next_run_at: None,
             last_error: None,
@@ -838,10 +879,11 @@ pub async fn upsert_schedule(
     let schedule_times_json = serde_json::to_string(&normalized_times)
         .map_err(|e| AppError::Internal(format!("schedule times serialize failed: {e}")))?;
 
+    let tz = resolve_tz_or_default(&settings.timezone);
     let now = Utc::now();
     let next_run_at = if req.enabled {
         if schedule_mode == "daily" {
-            Some(compute_next_run_wib(now, &normalized_times).to_rfc3339())
+            Some(compute_next_run_tz(now, &normalized_times, tz).to_rfc3339())
         } else {
             Some((now + ChronoDuration::minutes(req.interval_minutes)).to_rfc3339())
         }
@@ -851,7 +893,7 @@ pub async fn upsert_schedule(
 
     sqlx::query(
         "INSERT INTO backup_schedules (server_id, enabled, interval_minutes, retention_count, upload_to_s3, schedule_mode, schedule_times, timezone, next_run_at, last_error, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'Asia/Jakarta', ?, NULL, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON CONFLICT(server_id) DO UPDATE SET
            enabled = excluded.enabled,
            interval_minutes = excluded.interval_minutes,
@@ -871,6 +913,7 @@ pub async fn upsert_schedule(
     .bind(if req.upload_to_s3 { 1 } else { 0 })
     .bind(&schedule_mode)
     .bind(&schedule_times_json)
+    .bind(tz.name())
     .bind(&next_run_at)
     .bind(now.to_rfc3339())
     .execute(&state.db)
@@ -903,14 +946,16 @@ struct DueScheduleTarget {
     upload_to_s3: bool,
     schedule_mode: String,
     schedule_times: String,
+    timezone: String,
     next_run_at: Option<String>,
 }
 
 async fn run_due_scheduled_backups(state: &AppState) -> AppResult<()> {
     let now = Utc::now();
+    let panel_tz = load_panel_settings(&state.db, &state.config).await.timezone;
     let targets = sqlx::query_as::<_, DueScheduleTarget>(
         "SELECT s.id AS server_id, s.name AS server_name, s.container_id, s.status,
-                bs.interval_minutes, bs.upload_to_s3, bs.schedule_mode, bs.schedule_times, bs.next_run_at
+                bs.interval_minutes, bs.upload_to_s3, bs.schedule_mode, bs.schedule_times, bs.timezone, bs.next_run_at
          FROM backup_schedules bs
          JOIN servers s ON s.id = bs.server_id
          WHERE bs.enabled = 1",
@@ -929,12 +974,18 @@ async fn run_due_scheduled_backups(state: &AppState) -> AppResult<()> {
             continue;
         }
 
+        let tz = target
+            .timezone
+            .trim()
+            .parse::<Tz>()
+            .unwrap_or_else(|_| resolve_tz_or_default(&panel_tz));
+
         let next_run = if target.schedule_mode == "daily" {
             let times = serde_json::from_str::<Vec<String>>(&target.schedule_times)
                 .ok()
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| vec!["03:00".to_string()]);
-            compute_next_run_wib(now, &times).to_rfc3339()
+            compute_next_run_tz(now, &times, tz).to_rfc3339()
         } else {
             (now + ChronoDuration::minutes(target.interval_minutes)).to_rfc3339()
         };
@@ -955,8 +1006,8 @@ async fn run_due_scheduled_backups(state: &AppState) -> AppResult<()> {
             tokio::time::sleep(Duration::from_millis(1200)).await;
         }
 
-        let now_wib = now.with_timezone(&wib_offset());
-        let label = format!("Scheduled {}", now_wib.format("%Y-%m-%d %H:%M WIB"));
+        let now_local = now.with_timezone(&tz);
+        let label = format!("Scheduled {} ({})", now_local.format("%Y-%m-%d %H:%M"), tz.name());
         let result = create_server_backup(
             state,
             &target.server_id,
@@ -1126,6 +1177,7 @@ mod tests {
             public_java_address: String::new(),
             public_bedrock_address: String::new(),
             session_idle_timeout_minutes: 30,
+            timezone: "Asia/Jakarta".to_string(),
             curseforge_api_key: None,
             discord_webhook_url: None,
             s3_endpoint: format!("http://{addr}"),
@@ -1178,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn computes_daily_wib_schedule_next_run_and_validates_times() {
+    fn computes_daily_tz_schedule_next_run_and_validates_times() {
         let normalized = parse_and_normalize_times(&[
             "15:00".to_string(),
             "03:00".to_string(),
@@ -1190,18 +1242,22 @@ mod tests {
         assert!(parse_and_normalize_times(&[]).is_err());
         assert!(parse_and_normalize_times(&["25:00".to_string()]).is_err());
 
-        // 2026-12-07 07:00 UTC == 14:00 WIB -> picks 15:00 WIB same day (08:00 UTC)
+        // 2026-12-07 07:00 UTC == 14:00 Asia/Jakarta -> picks 15:00 same day (08:00 UTC)
         let now1 = DateTime::parse_from_rfc3339("2026-12-07T07:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let next1 = compute_next_run_wib(now1, &normalized);
+        let next1 = compute_next_run_tz(now1, &normalized, chrono_tz::Asia::Jakarta);
         assert_eq!(next1.to_rfc3339(), "2026-12-07T08:00:00+00:00");
 
-        // 2026-12-07 10:00 UTC == 17:00 WIB -> wraps to 03:00 WIB next day (2026-12-07 20:00 UTC)
+        // 2026-12-07 10:00 UTC == 17:00 Asia/Jakarta -> wraps to 03:00 next day (2026-12-07 20:00 UTC)
         let now2 = DateTime::parse_from_rfc3339("2026-12-07T10:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let next2 = compute_next_run_wib(now2, &normalized);
+        let next2 = compute_next_run_tz(now2, &normalized, chrono_tz::Asia::Jakarta);
         assert_eq!(next2.to_rfc3339(), "2026-12-07T20:00:00+00:00");
+
+        // In UTC, 10:00 UTC -> picks 15:00 UTC same day
+        let next_utc = compute_next_run_tz(now2, &normalized, chrono_tz::UTC);
+        assert_eq!(next_utc.to_rfc3339(), "2026-12-07T15:00:00+00:00");
     }
 }

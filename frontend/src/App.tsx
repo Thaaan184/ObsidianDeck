@@ -18,6 +18,7 @@ import { ServersPage } from './pages/ServersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemPage } from './pages/SystemPage';
 import { UsersPage } from './pages/UsersPage';
+import { DEFAULT_TIMEZONE } from './lib/time';
 
 type BootState =
   | { kind: 'loading' }
@@ -250,12 +251,17 @@ export function App() {
                       onOpenServer={(id) => setSelectedServerId(id)}
                     />
                   ) : effectiveRoute === 'system' ? (
-                    <SystemPage currentUser={boot.user} onHostUpdate={handleHostUpdate} />
+                    <SystemPage
+                      currentUser={boot.user}
+                      timezone={networkEndpoints?.timezone || DEFAULT_TIMEZONE}
+                      onHostUpdate={handleHostUpdate}
+                    />
                   ) : effectiveRoute === 'users' ? (
                     <UsersPage currentUser={boot.user} />
                   ) : (
                     <SettingsPage
                       user={boot.user}
+                      currentTimezone={networkEndpoints?.timezone || DEFAULT_TIMEZONE}
                       onUserUpdated={(next) => setBoot({ kind: 'ready', user: next })}
                       onEndpointsUpdated={setNetworkEndpoints}
                     />

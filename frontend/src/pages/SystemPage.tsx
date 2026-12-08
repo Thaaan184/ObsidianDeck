@@ -12,9 +12,11 @@ import {
   type HostTelemetry,
   type UserProfile,
 } from '../lib/api';
+import { DEFAULT_TIMEZONE, formatPanelDateTime } from '../lib/time';
 
 interface SystemPageProps {
   currentUser: UserProfile;
+  timezone?: string;
   onHostUpdate: (host: HostTelemetry) => void;
 }
 
@@ -36,7 +38,11 @@ function UsageBar({ percent, tone = 'accent' }: { percent: number; tone?: 'accen
   );
 }
 
-export function SystemPage({ currentUser, onHostUpdate }: SystemPageProps) {
+export function SystemPage({
+  currentUser,
+  timezone = DEFAULT_TIMEZONE,
+  onHostUpdate,
+}: SystemPageProps) {
   const [host, setHost] = useState<HostTelemetry | null>(null);
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -234,7 +240,7 @@ export function SystemPage({ currentUser, onHostUpdate }: SystemPageProps) {
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
                       <span className="font-mono-tabular">
-                        {new Date(entry.created_at).toLocaleString()}
+                        {formatPanelDateTime(entry.created_at, timezone)}
                       </span>
                       <span className="font-mono-tabular">{entry.ip_address ?? 'Direct'}</span>
                     </div>
@@ -257,7 +263,7 @@ export function SystemPage({ currentUser, onHostUpdate }: SystemPageProps) {
                       {logs.map((entry) => (
                         <tr key={entry.id}>
                           <td className="font-mono-tabular px-4 py-2.5 text-[12px] text-[var(--text-muted)]">
-                            {new Date(entry.created_at).toLocaleString()}
+                            {formatPanelDateTime(entry.created_at, timezone)}
                           </td>
                           <td className="px-4 py-2.5 font-medium text-[var(--text-primary)]">
                             {entry.actor_username}

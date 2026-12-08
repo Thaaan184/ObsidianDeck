@@ -9,7 +9,7 @@ use crate::audit::record_audit;
 use crate::auth::middleware::{extract_client_ip, AuthUser};
 use crate::auth::rbac::{has_global_permission, GlobalPermission, Role};
 use crate::error::{AppError, AppResult};
-use crate::settings::{load_panel_settings, save_panel_settings, PanelSettings};
+use crate::settings::{load_panel_settings, parse_timezone, save_panel_settings, PanelSettings};
 use crate::system::collect_host_telemetry;
 use crate::AppState;
 
@@ -112,6 +112,7 @@ fn serialize_settings_view(settings: &PanelSettings) -> serde_json::Value {
         "public_java_address": settings.public_java_address,
         "public_bedrock_address": settings.public_bedrock_address,
         "session_idle_timeout_minutes": settings.session_idle_timeout_minutes,
+        "timezone": settings.timezone,
         "has_curseforge_api_key": settings.curseforge_api_key.as_ref().is_some_and(|k| !k.is_empty()),
         "has_discord_webhook": settings.discord_webhook_url.as_ref().is_some_and(|k| !k.is_empty()),
         "s3_endpoint": settings.s3_endpoint,
@@ -145,6 +146,8 @@ struct UpdatePanelSettingsRequest {
     public_java_address: String,
     public_bedrock_address: String,
     session_idle_timeout_minutes: i64,
+    #[serde(default)]
+    timezone: Option<String>,
     curseforge_api_key: Option<String>,
     discord_webhook_url: Option<String>,
     s3_endpoint: Option<String>,
@@ -187,6 +190,10 @@ async fn update_panel_settings(
     }
 
     let current = load_panel_settings(&state.db, &state.config).await;
+    let next_timezone = match payload.timezone.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => parse_timezone(raw)?.name().to_string(),
+        _ => current.timezone.clone(),
+    };
     let next_cf_key = merge_optional_secret(payload.curseforge_api_key, current.curseforge_api_key);
     let next_discord_webhook = match payload.discord_webhook_url {
         Some(raw) if !raw.trim().is_empty() => Some(validate_discord_webhook_url(&raw)?),
@@ -200,6 +207,7 @@ async fn update_panel_settings(
         public_java_address: payload.public_java_address.trim().to_string(),
         public_bedrock_address: payload.public_bedrock_address.trim().to_string(),
         session_idle_timeout_minutes: payload.session_idle_timeout_minutes,
+        timezone: next_timezone.clone(),
         curseforge_api_key: next_cf_key,
         discord_webhook_url: next_discord_webhook,
         s3_endpoint: payload.s3_endpoint.unwrap_or(current.s3_endpoint),
@@ -210,6 +218,14 @@ async fn update_panel_settings(
     };
     save_panel_settings(&state.db, &updated).await?;
 
+    if next_timezone != current.timezone {
+        let _ = crate::minecraft::backups::recalculate_daily_schedules_for_timezone(
+            &state.db,
+            &next_timezone,
+        )
+        .await;
+    }
+
     record_audit(
         &state.db,
         Some(&auth_user.id),
@@ -219,6 +235,7 @@ async fn update_panel_settings(
         Some("panel_config"),
         Some(serde_json::json!({
             "session_idle_timeout_minutes": updated.session_idle_timeout_minutes,
+            "timezone": updated.timezone,
             "has_public_java_address": !updated.public_java_address.is_empty(),
             "has_public_bedrock_address": !updated.public_bedrock_address.is_empty(),
             "has_discord_webhook": updated.discord_webhook_url.is_some(),

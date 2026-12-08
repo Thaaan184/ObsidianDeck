@@ -28,6 +28,7 @@ import { SegmentedTabs } from '../components/ui/SegmentedTabs';
 import { ErrorState, LoadingSkeleton } from '../components/ui/StateViews';
 import { StatusBadge, type BadgeTone } from '../components/ui/StatusBadge';
 import { lineLogLevel, parseAnsiLine } from '../lib/ansi';
+import { DEFAULT_TIMEZONE, formatTimezoneBadge } from '../lib/time';
 import {
   api,
   ApiError,
@@ -150,6 +151,8 @@ export function ServerDetailPage({
     return () => onTitleChange(null);
   }, [loadDetail, onTitleChange]);
 
+  const panelTimezone = networkEndpoints?.timezone || DEFAULT_TIMEZONE;
+
   useEffect(() => {
     let active = true;
     let reconnectTimer: number | undefined;
@@ -204,7 +207,7 @@ export function ServerDetailPage({
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [serverId]);
+  }, [panelTimezone, serverId]);
 
   useEffect(() => {
     if (!autoScroll) return;
@@ -489,7 +492,8 @@ export function ServerDetailPage({
           <div className="flex items-center gap-2.5">
             <Moon size={16} className="shrink-0" aria-hidden="true" />
             <span>
-              <strong>Server sedang Sleep:</strong> container Minecraft mati (RAM &amp; day count berhenti total). Player yang join ke <code className="font-mono-tabular">{javaAddress}</code> akan langsung membangunkan server.
+              <strong>Server is sleeping:</strong> the Minecraft container is stopped (RAM is freed and day count is paused). Any player joining{' '}
+              <code className="font-mono-tabular">{javaAddress}</code> will wake the server automatically.
             </span>
           </div>
           {canPower && (
@@ -566,7 +570,7 @@ export function ServerDetailPage({
                   label={wsConnected ? 'Live stream' : 'Reconnecting'}
                 />
                 <span className="font-mono-tabular rounded-[6px] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]">
-                  WIB (UTC+7)
+                  {formatTimezoneBadge(panelTimezone)}
                 </span>
                 <SegmentedTabs
                   ariaLabel="Filter console log level"
@@ -756,6 +760,7 @@ export function ServerDetailPage({
         <ServerBackupsPanel
           serverId={server.id}
           serverName={server.name}
+          timezone={panelTimezone}
           onRestored={() => void loadDetail(true)}
         />
       ) : workspaceTab === 'sleep' ? (
@@ -768,7 +773,7 @@ export function ServerDetailPage({
           powerBusy={powerBusy}
         />
       ) : workspaceTab === 'crash' ? (
-        <ServerCrashPanel serverId={server.id} />
+        <ServerCrashPanel serverId={server.id} timezone={panelTimezone} />
       ) : (
         <section className="surface-card p-5 sm:p-6">
           <h2 className="text-[16px] font-semibold text-[var(--text-primary)]">

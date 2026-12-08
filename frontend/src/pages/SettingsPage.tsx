@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Bell, Globe, HardDrive, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Bell, Clock, Globe, HardDrive, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { CopyButton } from '../components/ui/CopyButton';
 import { FormField } from '../components/ui/FormField';
@@ -19,14 +19,27 @@ import {
   subscribeThemeSync,
   type ThemePreference,
 } from '../lib/theme';
+import {
+  DEFAULT_TIMEZONE,
+  detectBrowserTimezone,
+  formatPanelDateTime,
+  formatTimezoneBadge,
+  getAllTimezoneOptions,
+} from '../lib/time';
 
 interface SettingsPageProps {
   user: UserProfile;
+  currentTimezone?: string;
   onUserUpdated: (next: UserProfile) => void;
   onEndpointsUpdated: (next: PublicNetworkEndpoints) => void;
 }
 
-export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: SettingsPageProps) {
+export function SettingsPage({
+  user,
+  currentTimezone = DEFAULT_TIMEZONE,
+  onUserUpdated,
+  onEndpointsUpdated,
+}: SettingsPageProps) {
   const [themePref, setThemePref] = useState<ThemePreference>(() => getThemePreference());
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,
@@ -37,6 +50,8 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
   const [publicJavaAddr, setPublicJavaAddr] = useState('');
   const [publicBedrockAddr, setPublicBedrockAddr] = useState('');
   const [idleMinutes, setIdleMinutes] = useState(30);
+  const [timezone, setTimezone] = useState(currentTimezone || DEFAULT_TIMEZONE);
+  const [tzQuery, setTzQuery] = useState('');
   const [hasCfKey, setHasCfKey] = useState(false);
   const [curseforgeKeyInput, setCurseforgeKeyInput] = useState('');
   const [hasDiscordWebhook, setHasDiscordWebhook] = useState(false);
@@ -102,6 +117,7 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
       setPublicJavaAddr(res.settings.public_java_address);
       setPublicBedrockAddr(res.settings.public_bedrock_address);
       setIdleMinutes(res.settings.session_idle_timeout_minutes);
+      setTimezone(res.settings.timezone || DEFAULT_TIMEZONE);
       setHasCfKey(res.settings.has_curseforge_api_key);
       setHasDiscordWebhook(res.settings.has_discord_webhook);
       setS3Endpoint(res.settings.s3_endpoint);
@@ -125,6 +141,17 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
     applyThemePreference(next);
   };
 
+  const allTimezones = useMemo(() => getAllTimezoneOptions(), []);
+  const filteredTimezones = useMemo(() => {
+    const q = tzQuery.trim().toLowerCase();
+    const list = q ? allTimezones.filter((t) => t.searchText.includes(q)) : allTimezones;
+    if (timezone && !list.some((t) => t.id === timezone)) {
+      const selected = allTimezones.find((t) => t.id === timezone);
+      return selected ? [selected, ...list] : list;
+    }
+    return list;
+  }, [allTimezones, timezone, tzQuery]);
+
   const handleSaveNetworkSettings = async (e: FormEvent) => {
     e.preventDefault();
     setNetMessage(null);
@@ -135,21 +162,27 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
         public_java_address: string;
         public_bedrock_address: string;
         session_idle_timeout_minutes: number;
+        timezone: string;
         curseforge_api_key?: string;
       } = {
         public_panel_url: publicPanelUrl.trim(),
         public_java_address: publicJavaAddr.trim(),
         public_bedrock_address: publicBedrockAddr.trim(),
         session_idle_timeout_minutes: idleMinutes,
+        timezone,
       };
       if (curseforgeKeyInput.trim().length > 0) {
         payload.curseforge_api_key = curseforgeKeyInput.trim();
       }
       const res = await api.updatePanelSettings(payload);
       setHasCfKey(res.settings.has_curseforge_api_key);
+      setTimezone(res.settings.timezone || timezone);
       setCurseforgeKeyInput('');
       onEndpointsUpdated(res.endpoints);
-      setNetMessage({ tone: 'ok', text: 'Network endpoints & session timeout saved.' });
+      setNetMessage({
+        tone: 'ok',
+        text: `Network endpoints, session timeout, and timezone (${formatTimezoneBadge(res.settings.timezone)}) saved.`,
+      });
     } catch (err) {
       setNetMessage({
         tone: 'err',
@@ -170,6 +203,7 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
         public_java_address: publicJavaAddr.trim(),
         public_bedrock_address: publicBedrockAddr.trim(),
         session_idle_timeout_minutes: idleMinutes,
+        timezone,
         s3_endpoint: s3Endpoint.trim(),
         s3_bucket: s3Bucket.trim(),
         s3_region: s3Region.trim() || 'us-east-1',
@@ -187,6 +221,7 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
       setHasS3Secret(res.settings.has_s3_secret_key);
       setS3SecretInput('');
       setS3Configured(res.settings.s3_configured);
+      onEndpointsUpdated(res.endpoints);
       setAlertMessage({ tone: 'ok', text: 'Discord webhook & S3 storage settings saved.' });
     } catch (err) {
       setAlertMessage({
@@ -341,7 +376,7 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
                 </h2>
               </div>
               <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-                Set the public domain/tunnel addresses displayed for players, automatic inactivity lock timeout, and optional CurseForge API key.
+                Set the public domain/tunnel addresses displayed for players, automatic inactivity lock timeout, panel IANA timezone, and optional CurseForge API key.
               </p>
             </div>
           </div>
@@ -378,6 +413,77 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
               value={publicBedrockAddr}
               onChange={(e) => setPublicBedrockAddr(e.target.value)}
             />
+
+            <div className="sm:col-span-2 rounded-[10px] bg-[var(--bg-elevated)] p-4 shadow-[inset_0_0_0_1px_var(--ring-subtle)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Clock size={15} className="text-[var(--accent-text)]" aria-hidden="true" />
+                  <label htmlFor="panel-timezone-select" className="text-[13px] font-[600] text-[var(--text-primary)]">
+                    Panel Timezone (IANA Time Zone Database)
+                  </label>
+                </div>
+                <span className="font-mono-tabular rounded-[6px] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--accent-text)] shadow-[inset_0_0_0_1px_var(--ring-subtle)]">
+                  {formatTimezoneBadge(timezone)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[200px_1fr]">
+                <input
+                  type="search"
+                  aria-label="Filter IANA timezones"
+                  placeholder="Filter city or UTC+7..."
+                  value={tzQuery}
+                  onChange={(e) => setTzQuery(e.target.value)}
+                  className="min-h-[44px] sm:min-h-[38px] w-full rounded-[8px] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+                />
+                <select
+                  id="panel-timezone-select"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="font-mono-tabular min-h-[44px] sm:min-h-[38px] w-full rounded-[8px] bg-[var(--bg-surface)] px-3 text-[13px] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] focus:shadow-[inset_0_0_0_1.5px_var(--accent)] focus:outline-none"
+                >
+                  {filteredTimezones.map((tz) => (
+                    <option key={tz.id} value={tz.id}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]">
+                <span>
+                  Current time:{' '}
+                  <strong className="font-mono-tabular text-[var(--text-primary)]">
+                    {formatPanelDateTime(new Date().toISOString(), timezone)}
+                  </strong>
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimezone(DEFAULT_TIMEZONE);
+                      setTzQuery('');
+                    }}
+                    className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
+                  >
+                    Jakarta Time (UTC+07:00)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTimezone(detectBrowserTimezone());
+                      setTzQuery('');
+                    }}
+                    className="rounded-[6px] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--ring-subtle)] hover:shadow-[inset_0_0_0_1px_var(--ring-hover)]"
+                  >
+                    Use Browser Timezone
+                  </button>
+                </div>
+              </div>
+              <p className="text-[11.5px] text-[var(--text-muted)]">
+                Applies to live console timestamps, automated backup schedules, audit logs, and newly started Minecraft containers.
+              </p>
+            </div>
 
             <div className="sm:col-span-2">
               <div className="flex items-center justify-between gap-2 pb-1.5">
@@ -734,7 +840,8 @@ export function SettingsPage({ user, onUserUpdated, onEndpointsUpdated }: Settin
                     {isCurrent && <StatusBadge tone="ok" label="Current" />}
                   </div>
                   <p className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
-                    {s.user_agent ?? 'Unknown client'} · Last seen {new Date(s.last_seen_at).toLocaleString()}
+                    {s.user_agent ?? 'Unknown client'} · Last seen{' '}
+                    {formatPanelDateTime(s.last_seen_at, timezone)}
                   </p>
                 </div>
                 {!isCurrent && (

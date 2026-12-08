@@ -127,10 +127,16 @@ pub fn build_jvm_command(
     custom_args: &str,
     startup_jar: &str,
     is_proxy: bool,
+    timezone: &str,
 ) -> Vec<String> {
+    let tz = if timezone.trim().is_empty() {
+        "Asia/Jakarta"
+    } else {
+        timezone.trim()
+    };
     let mut cmd = vec![
         "java".to_string(),
-        "-Duser.timezone=Asia/Jakarta".to_string(),
+        format!("-Duser.timezone={tz}"),
         format!("-Xms{memory_mb}M"),
         format!("-Xmx{memory_mb}M"),
     ];
@@ -230,23 +236,24 @@ mod tests {
 
     #[test]
     fn builds_aikar_zgc_and_proxy_commands() {
-        let aikar_4g = build_jvm_command(4096, 21, JvmPreset::Aikar, "", "server.jar", false);
+        let aikar_4g = build_jvm_command(4096, 21, JvmPreset::Aikar, "", "server.jar", false, "Asia/Jakarta");
         assert!(aikar_4g.contains(&"-Duser.timezone=Asia/Jakarta".to_string()));
         assert!(aikar_4g.contains(&"-XX:G1NewSizePercent=30".to_string()));
         assert!(aikar_4g.ends_with(&["-jar".into(), "server.jar".into(), "nogui".into()]));
 
-        let aikar_16g = build_jvm_command(16384, 21, JvmPreset::Aikar, "", "server.jar", false);
+        let aikar_16g = build_jvm_command(16384, 21, JvmPreset::Aikar, "", "server.jar", false, "UTC");
+        assert!(aikar_16g.contains(&"-Duser.timezone=UTC".to_string()));
         assert!(aikar_16g.contains(&"-XX:G1NewSizePercent=40".to_string()));
 
-        let zgc = build_jvm_command(6144, 21, JvmPreset::Zgc, "-Dfoo=bar", "server.jar", false);
+        let zgc = build_jvm_command(6144, 21, JvmPreset::Zgc, "-Dfoo=bar", "server.jar", false, "Asia/Jakarta");
         assert!(zgc.contains(&"-XX:+ZGenerational".to_string()));
         assert!(zgc.contains(&"-Dfoo=bar".to_string()));
 
-        let zgc_25 = build_jvm_command(6144, 25, JvmPreset::Zgc, "", "server.jar", false);
+        let zgc_25 = build_jvm_command(6144, 25, JvmPreset::Zgc, "", "server.jar", false, "Asia/Jakarta");
         assert!(zgc_25.contains(&"-XX:+UseZGC".to_string()));
         assert!(!zgc_25.contains(&"-XX:+ZGenerational".to_string()));
 
-        let proxy = build_jvm_command(512, 21, JvmPreset::Minimal, "", "server.jar", true);
+        let proxy = build_jvm_command(512, 21, JvmPreset::Minimal, "", "server.jar", true, "Asia/Jakarta");
         assert!(!proxy.contains(&"nogui".to_string()));
 
         let forge_args = build_jvm_command(
@@ -256,6 +263,7 @@ mod tests {
             "",
             "@libraries/net/minecraftforge/forge/1.18.2-40.2.4/unix_args.txt",
             false,
+            "Asia/Jakarta",
         );
         assert!(!forge_args.contains(&"-jar".to_string()));
         assert!(forge_args.contains(&"@libraries/net/minecraftforge/forge/1.18.2-40.2.4/unix_args.txt".to_string()));
