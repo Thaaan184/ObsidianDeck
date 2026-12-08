@@ -289,6 +289,7 @@ export function ServersPage({
       <CreateServerDialog
         open={createOpen}
         existingPorts={servers.map((s) => s.port)}
+        networkEndpoints={networkEndpoints}
         onClose={() => setCreateOpen(false)}
         onCreated={(srv) => {
           setCreateOpen(false);

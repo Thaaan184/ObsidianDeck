@@ -303,6 +303,9 @@ export function ServerDetailPage({
     setNetSaving(true);
     setNetStatusMsg(null);
     setActionError(null);
+    const bedrockPortOrToggleChanged = server
+      ? server.bedrock_enabled !== netBedrockEnabled || server.bedrock_port !== netBedrockPort
+      : true;
     try {
       const res = await api.updateServerNetwork(serverId, {
         public_address: netJavaAddr.trim(),
@@ -311,7 +314,13 @@ export function ServerDetailPage({
         bedrock_public_address: netBedrockAddr.trim(),
       });
       setServer(res.server);
-      setNetStatusMsg('Network settings updated. Restart the server if Bedrock UDP port changed.');
+      setNetJavaAddr(res.server.public_address ?? '');
+      setNetBedrockAddr(res.server.bedrock_public_address ?? '');
+      setNetStatusMsg(
+        bedrockPortOrToggleChanged
+          ? 'Network settings updated. Restart the server if Bedrock UDP port changed.'
+          : 'Public address updated live — takes effect immediately with zero server downtime.',
+      );
     } catch (err) {
       setActionError(err instanceof ApiError ? err.message : 'Failed to update network settings.');
     } finally {
@@ -780,18 +789,47 @@ export function ServerDetailPage({
             Public Addresses & Bedrock UDP
           </h2>
           <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-            Override how players connect to this instance or customize GeyserMC UDP forwarding.
+            Leave custom address fields blank to inherit global Settings dynamically, or set a per-server override with zero downtime.
           </p>
 
-          <form onSubmit={handleSaveNetwork} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <FormField
-              label={`Public Java Address (overrides local :${server.port})`}
-              placeholder={networkEndpoints?.public_java_address || `host:${server.port}`}
-              disabled={!canEditNetwork}
-              className="font-mono-tabular"
-              value={netJavaAddr}
-              onChange={(e) => setNetJavaAddr(e.target.value)}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-[10px] bg-[var(--bg-elevated)] px-4 py-3 shadow-[inset_0_0_0_1px_var(--ring-subtle)]">
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
+                Live Effective Java Address
+              </div>
+              <div className="mt-0.5 flex items-center gap-2">
+                <span className="font-mono-tabular truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+                  {javaAddress}
+                </span>
+                <CopyButton value={javaAddress} label="Copy live Java address" compact />
+              </div>
+            </div>
+            <StatusBadge
+              tone={server.public_address?.trim() ? 'warn' : 'ok'}
+              label={server.public_address?.trim() ? 'Custom Override' : 'Dynamic (Global Default)'}
             />
+          </div>
+
+          <form onSubmit={handleSaveNetwork} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <FormField
+                label={`Custom Java Address Override (blank = dynamic :${server.port})`}
+                placeholder={resolveJavaAddress({ port: server.port, public_address: null }, networkEndpoints)}
+                disabled={!canEditNetwork}
+                className="font-mono-tabular"
+                value={netJavaAddr}
+                onChange={(e) => setNetJavaAddr(e.target.value)}
+              />
+              {canEditNetwork && netJavaAddr.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setNetJavaAddr('')}
+                  className="text-[12px] font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  Use global default (clear override)
+                </button>
+              )}
+            </div>
             <FormField
               label="Local Java TCP Port"
               type="number"
@@ -825,14 +863,25 @@ export function ServerDetailPage({
               value={netBedrockPort}
               onChange={(e) => setNetBedrockPort(Number.parseInt(e.target.value || '19132', 10))}
             />
-            <FormField
-              label="Public Bedrock Address (Playit / Domain)"
-              placeholder={networkEndpoints?.public_bedrock_address || 'bedrock.rawr.my.id:46406'}
-              disabled={!canEditNetwork || !netBedrockEnabled}
-              className="font-mono-tabular"
-              value={netBedrockAddr}
-              onChange={(e) => setNetBedrockAddr(e.target.value)}
-            />
+            <div className="space-y-1.5">
+              <FormField
+                label="Custom Bedrock Address Override (blank = dynamic)"
+                placeholder={networkEndpoints?.public_bedrock_address || 'bedrock.example.com:19132'}
+                disabled={!canEditNetwork || !netBedrockEnabled}
+                className="font-mono-tabular"
+                value={netBedrockAddr}
+                onChange={(e) => setNetBedrockAddr(e.target.value)}
+              />
+              {canEditNetwork && netBedrockEnabled && netBedrockAddr.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setNetBedrockAddr('')}
+                  className="text-[12px] font-medium text-[var(--accent-text)] hover:underline"
+                >
+                  Use global default (clear override)
+                </button>
+              )}
+            </div>
 
             {netStatusMsg && (
               <div className="sm:col-span-2 rounded-[8px] bg-[var(--accent-tint)] px-3 py-2 text-[13px] font-medium text-[var(--accent-text)]">

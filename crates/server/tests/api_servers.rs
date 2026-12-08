@@ -1152,3 +1152,147 @@ async fn auto_sleep_daily_wib_backups_and_online_offline_players_flow() {
     assert_eq!(tz_body["settings"]["timezone"], "Asia/Tokyo");
     assert_eq!(tz_body["endpoints"]["timezone"], "Asia/Tokyo");
 }
+
+#[tokio::test]
+async fn dynamic_address_override_clear_flow() {
+    let (app, pool, _dir) = test_app().await;
+
+    create_owner_account(&pool, "huthaaan", None, "StrongPassword123!")
+        .await
+        .expect("owner");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({"username": "huthaaan", "password": "StrongPassword123!"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner_cookie = extract_cookie(&res);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/servers")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "name": "Dynamic SMP",
+                        "software": "paper",
+                        "mc_version": "1.21.4",
+                        "memory_mb": 2048,
+                        "port": 25565,
+                        "eula_accepted": true,
+                        "start_after_create": false
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let server_id = json_body(res).await["server"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Set a static per-server override
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/servers/{server_id}/network"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_address": "legacy.example.com",
+                        "bedrock_enabled": false,
+                        "bedrock_port": 19132,
+                        "bedrock_public_address": ""
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // Settings reports 1 Java override
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/system/settings")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let settings_body = json_body(res).await;
+    assert_eq!(settings_body["settings"]["overridden_java_server_count"], 1);
+    assert_eq!(settings_body["settings"]["overridden_bedrock_server_count"], 0);
+
+    // Update global address with clear_server_overrides = true
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/system/settings")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &owner_cookie)
+                .header("x-requested-with", "ObsidianDeck")
+                .body(Body::from(
+                    json!({
+                        "public_panel_url": "https://panel.example.com",
+                        "public_java_address": "play.example.com",
+                        "public_bedrock_address": "bedrock.example.com:19132",
+                        "session_idle_timeout_minutes": 30,
+                        "clear_server_overrides": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let updated = json_body(res).await;
+    assert_eq!(updated["endpoints"]["public_java_address"], "play.example.com");
+    assert_eq!(updated["settings"]["overridden_java_server_count"], 0);
+    assert_eq!(updated["settings"]["overridden_bedrock_server_count"], 0);
+
+    // Server now inherits dynamically (public_address cleared to null)
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/servers/{server_id}"))
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let srv_body = json_body(res).await;
+    assert!(srv_body["server"]["public_address"].is_null());
+}

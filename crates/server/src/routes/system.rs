@@ -2,7 +2,9 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 
 use crate::alerts::{send_discord_alert, validate_discord_webhook_url, AlertLevel};
 use crate::audit::record_audit;
@@ -106,13 +108,35 @@ async fn get_public_endpoints(
     })))
 }
 
-fn serialize_settings_view(settings: &PanelSettings) -> serde_json::Value {
+async fn count_server_address_overrides(pool: &SqlitePool) -> (i64, i64) {
+    let java_count: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM servers WHERE public_address IS NOT NULL AND TRIM(public_address) != ''",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or((0,));
+    let bedrock_count: (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM servers WHERE bedrock_public_address IS NOT NULL AND TRIM(bedrock_public_address) != ''",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or((0,));
+    (java_count.0, bedrock_count.0)
+}
+
+fn serialize_settings_view(
+    settings: &PanelSettings,
+    overridden_java: i64,
+    overridden_bedrock: i64,
+) -> serde_json::Value {
     serde_json::json!({
         "public_panel_url": settings.public_panel_url,
         "public_java_address": settings.public_java_address,
         "public_bedrock_address": settings.public_bedrock_address,
         "session_idle_timeout_minutes": settings.session_idle_timeout_minutes,
         "timezone": settings.timezone,
+        "overridden_java_server_count": overridden_java,
+        "overridden_bedrock_server_count": overridden_bedrock,
         "has_curseforge_api_key": settings.curseforge_api_key.as_ref().is_some_and(|k| !k.is_empty()),
         "has_discord_webhook": settings.discord_webhook_url.as_ref().is_some_and(|k| !k.is_empty()),
         "s3_endpoint": settings.s3_endpoint,
@@ -135,8 +159,9 @@ async fn get_panel_settings(
     }
 
     let settings = load_panel_settings(&state.db, &state.config).await;
+    let (overridden_java, overridden_bedrock) = count_server_address_overrides(&state.db).await;
     Ok(Json(serde_json::json!({
-        "settings": serialize_settings_view(&settings)
+        "settings": serialize_settings_view(&settings, overridden_java, overridden_bedrock)
     })))
 }
 
@@ -148,6 +173,8 @@ struct UpdatePanelSettingsRequest {
     session_idle_timeout_minutes: i64,
     #[serde(default)]
     timezone: Option<String>,
+    #[serde(default)]
+    clear_server_overrides: bool,
     curseforge_api_key: Option<String>,
     discord_webhook_url: Option<String>,
     s3_endpoint: Option<String>,
@@ -218,6 +245,21 @@ async fn update_panel_settings(
     };
     save_panel_settings(&state.db, &updated).await?;
 
+    let cleared_overrides = if payload.clear_server_overrides {
+        let res = sqlx::query(
+            "UPDATE servers
+             SET public_address = NULL, bedrock_public_address = NULL, updated_at = ?
+             WHERE (public_address IS NOT NULL AND TRIM(public_address) != '')
+                OR (bedrock_public_address IS NOT NULL AND TRIM(bedrock_public_address) != '')",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .execute(&state.db)
+        .await?;
+        res.rows_affected()
+    } else {
+        0
+    };
+
     if next_timezone != current.timezone {
         let _ = crate::minecraft::backups::recalculate_daily_schedules_for_timezone(
             &state.db,
@@ -225,6 +267,8 @@ async fn update_panel_settings(
         )
         .await;
     }
+
+    let (overridden_java, overridden_bedrock) = count_server_address_overrides(&state.db).await;
 
     record_audit(
         &state.db,
@@ -238,6 +282,7 @@ async fn update_panel_settings(
             "timezone": updated.timezone,
             "has_public_java_address": !updated.public_java_address.is_empty(),
             "has_public_bedrock_address": !updated.public_bedrock_address.is_empty(),
+            "cleared_server_overrides": cleared_overrides,
             "has_discord_webhook": updated.discord_webhook_url.is_some(),
             "s3_configured": updated.s3_configured(),
         })),
@@ -246,7 +291,7 @@ async fn update_panel_settings(
     .await;
 
     Ok(Json(serde_json::json!({
-        "settings": serialize_settings_view(&updated),
+        "settings": serialize_settings_view(&updated, overridden_java, overridden_bedrock),
         "endpoints": updated.public_endpoints()
     })))
 }

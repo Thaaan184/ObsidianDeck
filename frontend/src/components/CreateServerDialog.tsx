@@ -5,7 +5,9 @@ import { FormField } from './ui/FormField';
 import {
   api,
   ApiError,
+  resolveJavaAddress,
   type JvmPreset,
+  type PublicNetworkEndpoints,
   type ServerSoftware,
   type ServerSummary,
   type SoftwareCatalog,
@@ -14,6 +16,7 @@ import {
 interface CreateServerDialogProps {
   open: boolean;
   existingPorts: number[];
+  networkEndpoints: PublicNetworkEndpoints | null;
   onClose: () => void;
   onCreated: (server: ServerSummary) => void;
 }
@@ -32,6 +35,7 @@ const SOFTWARE_OPTIONS: { id: ServerSoftware; name: string; tag: string; readyNo
 export function CreateServerDialog({
   open,
   existingPorts,
+  networkEndpoints,
   onClose,
   onCreated,
 }: CreateServerDialogProps) {
@@ -51,6 +55,7 @@ export function CreateServerDialog({
   const [mcVersion, setMcVersion] = useState('');
   const [memoryMb, setMemoryMb] = useState(2048);
   const [port, setPort] = useState(25565);
+  const [customPublicAddress, setCustomPublicAddress] = useState('');
   const [jvmPreset, setJvmPreset] = useState<JvmPreset>('aikar');
   const [eulaAccepted, setEulaAccepted] = useState(true);
   const [startAfterCreate, setStartAfterCreate] = useState(false);
@@ -60,6 +65,7 @@ export function CreateServerDialog({
   useEffect(() => {
     if (!open) return;
     setPort(suggestedPort);
+    setCustomPublicAddress('');
     setError(null);
   }, [open, suggestedPort]);
 
@@ -94,6 +100,10 @@ export function CreateServerDialog({
   const headroomMb = Math.max(512, Math.ceil(memoryMb * 0.2));
   const containerLimitMb = memoryMb + headroomMb;
   const selectedSoftwareMeta = SOFTWARE_OPTIONS.find((s) => s.id === software);
+  const previewPlayerAddress = resolveJavaAddress(
+    { port, public_address: customPublicAddress.trim() || null },
+    networkEndpoints,
+  );
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -110,12 +120,14 @@ export function CreateServerDialog({
         mc_version: mcVersion,
         memory_mb: memoryMb,
         port,
+        public_address: customPublicAddress.trim() || undefined,
         jvm_preset: jvmPreset,
         java_version: recommendedJava,
         eula_accepted: eulaAccepted,
         start_after_create: startAfterCreate,
       });
       setName('');
+      setCustomPublicAddress('');
       onCreated(res.server);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to create Minecraft server.');
@@ -231,6 +243,34 @@ export function CreateServerDialog({
               <option value="zgc">Generational ZGC (Java 21+)</option>
               <option value="minimal">Minimal (-Xms / -Xmx only)</option>
             </select>
+          </div>
+        </div>
+
+        {/* Dynamic public address preview + optional per-server override */}
+        <div className="rounded-[10px] bg-[var(--bg-elevated)] p-3.5 shadow-[inset_0_0_0_1px_var(--ring-subtle)] space-y-2.5">
+          <FormField
+            label="Custom public address (optional — leave blank to inherit global domain)"
+            placeholder={resolveJavaAddress({ port, public_address: null }, networkEndpoints)}
+            className="font-mono-tabular"
+            value={customPublicAddress}
+            onChange={(e) => setCustomPublicAddress(e.target.value)}
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span className="text-[var(--text-muted)]">
+              Resolved player address:{' '}
+              <strong className="font-mono-tabular text-[var(--text-primary)]">
+                {previewPlayerAddress}
+              </strong>
+            </span>
+            <span
+              className={`rounded-[6px] px-2 py-0.5 text-[11px] font-medium ${
+                customPublicAddress.trim()
+                  ? 'bg-[var(--warn-tint)] text-[var(--warn-text)]'
+                  : 'bg-[var(--accent-tint)] text-[var(--accent-text)]'
+              }`}
+            >
+              {customPublicAddress.trim() ? 'Custom' : 'Dynamic'}
+            </span>
           </div>
         </div>
 

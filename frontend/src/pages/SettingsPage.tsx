@@ -49,6 +49,9 @@ export function SettingsPage({
   const [publicPanelUrl, setPublicPanelUrl] = useState('');
   const [publicJavaAddr, setPublicJavaAddr] = useState('');
   const [publicBedrockAddr, setPublicBedrockAddr] = useState('');
+  const [overriddenJavaCount, setOverriddenJavaCount] = useState(0);
+  const [overriddenBedrockCount, setOverriddenBedrockCount] = useState(0);
+  const [clearServerOverrides, setClearServerOverrides] = useState(false);
   const [idleMinutes, setIdleMinutes] = useState(30);
   const [timezone, setTimezone] = useState(currentTimezone || DEFAULT_TIMEZONE);
   const [tzQuery, setTzQuery] = useState('');
@@ -116,6 +119,8 @@ export function SettingsPage({
       setPublicPanelUrl(res.settings.public_panel_url);
       setPublicJavaAddr(res.settings.public_java_address);
       setPublicBedrockAddr(res.settings.public_bedrock_address);
+      setOverriddenJavaCount(res.settings.overridden_java_server_count ?? 0);
+      setOverriddenBedrockCount(res.settings.overridden_bedrock_server_count ?? 0);
       setIdleMinutes(res.settings.session_idle_timeout_minutes);
       setTimezone(res.settings.timezone || DEFAULT_TIMEZONE);
       setHasCfKey(res.settings.has_curseforge_api_key);
@@ -163,6 +168,7 @@ export function SettingsPage({
         public_bedrock_address: string;
         session_idle_timeout_minutes: number;
         timezone: string;
+        clear_server_overrides?: boolean;
         curseforge_api_key?: string;
       } = {
         public_panel_url: publicPanelUrl.trim(),
@@ -170,6 +176,7 @@ export function SettingsPage({
         public_bedrock_address: publicBedrockAddr.trim(),
         session_idle_timeout_minutes: idleMinutes,
         timezone,
+        clear_server_overrides: clearServerOverrides,
       };
       if (curseforgeKeyInput.trim().length > 0) {
         payload.curseforge_api_key = curseforgeKeyInput.trim();
@@ -177,11 +184,16 @@ export function SettingsPage({
       const res = await api.updatePanelSettings(payload);
       setHasCfKey(res.settings.has_curseforge_api_key);
       setTimezone(res.settings.timezone || timezone);
+      setOverriddenJavaCount(res.settings.overridden_java_server_count ?? 0);
+      setOverriddenBedrockCount(res.settings.overridden_bedrock_server_count ?? 0);
+      setClearServerOverrides(false);
       setCurseforgeKeyInput('');
       onEndpointsUpdated(res.endpoints);
       setNetMessage({
         tone: 'ok',
-        text: `Network endpoints, session timeout, and timezone (${formatTimezoneBadge(res.settings.timezone)}) saved.`,
+        text: clearServerOverrides
+          ? `Global addresses saved dynamically (${formatTimezoneBadge(res.settings.timezone)}) and static server overrides cleared.`
+          : `Network endpoints, session timeout, and timezone (${formatTimezoneBadge(res.settings.timezone)}) saved with zero downtime.`,
       });
     } catch (err) {
       setNetMessage({
@@ -376,7 +388,7 @@ export function SettingsPage({
                 </h2>
               </div>
               <p className="mt-1 text-[13px] text-[var(--text-muted)]">
-                Set the public domain/tunnel addresses displayed for players, automatic inactivity lock timeout, panel IANA timezone, and optional CurseForge API key.
+                Set global player domain/IP addresses stored dynamically in the database with zero downtime for running servers, plus session lock timeout, IANA timezone, and optional CurseForge API key.
               </p>
             </div>
           </div>
@@ -384,7 +396,7 @@ export function SettingsPage({
           <form onSubmit={handleSaveNetworkSettings} className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
             <FormField
               label="Public Panel URL"
-              placeholder="https://panel.rawr.my.id"
+              placeholder="https://panel.example.com"
               className="font-mono-tabular"
               value={publicPanelUrl}
               onChange={(e) => setPublicPanelUrl(e.target.value)}
@@ -401,18 +413,46 @@ export function SettingsPage({
             />
             <FormField
               label="Default Java Address (port 25565)"
-              placeholder="mc.rawr.my.id"
+              placeholder="play.example.com"
               className="font-mono-tabular"
               value={publicJavaAddr}
               onChange={(e) => setPublicJavaAddr(e.target.value)}
             />
             <FormField
               label="Default Bedrock Address (UDP 19132)"
-              placeholder="bedrock.rawr.my.id:46406"
+              placeholder="bedrock.example.com:19132"
               className="font-mono-tabular"
               value={publicBedrockAddr}
               onChange={(e) => setPublicBedrockAddr(e.target.value)}
             />
+
+            <div className="sm:col-span-2 rounded-[10px] bg-[var(--bg-elevated)] p-3.5 shadow-[inset_0_0_0_1px_var(--ring-subtle)] space-y-2">
+              {overriddenJavaCount === 0 && overriddenBedrockCount === 0 ? (
+                <p className="text-[12.5px] text-[var(--text-muted)]">
+                  All servers dynamically inherit these global addresses (port <code className="font-mono-tabular text-[var(--text-primary)]">25565</code> uses the exact Java address; other ports automatically append <code className="font-mono-tabular text-[var(--text-primary)]">:port</code>).
+                </p>
+              ) : (
+                <>
+                  <p className="text-[12.5px] text-[var(--text-primary)]">
+                    <strong className="font-semibold">
+                      {overriddenJavaCount} Java / {overriddenBedrockCount} Bedrock
+                    </strong>{' '}
+                    server(s) currently have a custom per-server override and will ignore global updates.
+                  </p>
+                  <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+                    <input
+                      type="checkbox"
+                      checked={clearServerOverrides}
+                      onChange={(e) => setClearServerOverrides(e.target.checked)}
+                      className="h-4 w-4 accent-[var(--accent)]"
+                    />
+                    <span>
+                      Clear static per-server overrides on save so all servers inherit these addresses dynamically
+                    </span>
+                  </label>
+                </>
+              )}
+            </div>
 
             <div className="sm:col-span-2 rounded-[10px] bg-[var(--bg-elevated)] p-4 shadow-[inset_0_0_0_1px_var(--ring-subtle)] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">

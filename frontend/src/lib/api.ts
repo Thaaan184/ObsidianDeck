@@ -107,6 +107,8 @@ export interface PublicNetworkEndpoints {
 }
 
 export interface PanelSettingsView extends PublicNetworkEndpoints {
+  overridden_java_server_count?: number;
+  overridden_bedrock_server_count?: number;
   has_curseforge_api_key: boolean;
   has_discord_webhook: boolean;
   s3_endpoint: string;
@@ -771,6 +773,7 @@ export const api = {
     public_bedrock_address: string;
     session_idle_timeout_minutes: number;
     timezone?: string;
+    clear_server_overrides?: boolean;
     curseforge_api_key?: string;
     discord_webhook_url?: string;
     s3_endpoint?: string;
@@ -790,6 +793,21 @@ export const api = {
     }),
 };
 
+export function extractAddressHost(raw: string): string {
+  const trimmed = raw.trim().replace(/^https?:\/\//i, '').split('/')[0] ?? '';
+  if (!trimmed) return '';
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx > 0) return trimmed.slice(0, closeIdx + 1);
+  }
+  const firstColon = trimmed.indexOf(':');
+  const lastColon = trimmed.lastIndexOf(':');
+  if (firstColon > 0 && firstColon === lastColon) {
+    return trimmed.slice(0, firstColon).trim();
+  }
+  return trimmed;
+}
+
 export function resolveJavaAddress(
   server: Pick<ServerSummary, 'port' | 'public_address'>,
   endpoints?: PublicNetworkEndpoints | null,
@@ -797,7 +815,11 @@ export function resolveJavaAddress(
   const custom = server.public_address?.trim();
   if (custom) return custom;
   const globalJava = endpoints?.public_java_address?.trim();
-  if (globalJava && server.port === 25565) return globalJava;
+  if (globalJava) {
+    if (server.port === 25565) return globalJava;
+    const host = extractAddressHost(globalJava);
+    if (host) return `${host}:${server.port}`;
+  }
   return `${window.location.hostname || 'localhost'}:${server.port}`;
 }
 
@@ -808,7 +830,11 @@ export function resolveBedrockAddress(
   const custom = server.bedrock_public_address?.trim();
   if (custom) return custom;
   const globalBedrock = endpoints?.public_bedrock_address?.trim();
-  if (globalBedrock && server.bedrock_port === 19132) return globalBedrock;
+  if (globalBedrock) {
+    if (server.bedrock_port === 19132) return globalBedrock;
+    const host = extractAddressHost(globalBedrock);
+    if (host) return `${host}:${server.bedrock_port}`;
+  }
   return `${window.location.hostname || 'localhost'}:${server.bedrock_port}`;
 }
 
