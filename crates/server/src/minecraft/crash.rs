@@ -1,12 +1,14 @@
 use std::fs;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use chrono_tz::Tz;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 use crate::runtime::ContainerRuntimeState;
+use crate::stealth::{StealthCommandWindow, filter_log_lines_for_non_owner};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CrashDiagnosis {
@@ -68,8 +70,7 @@ fn redact_single_line(line: &str) -> String {
     if lower.contains("rcon.password=") {
         return "[REDACTED_RCON_PASSWORD_LINE]".to_string();
     }
-    if lower.contains("discord.com/api/webhooks/")
-        || lower.contains("discordapp.com/api/webhooks/")
+    if lower.contains("discord.com/api/webhooks/") || lower.contains("discordapp.com/api/webhooks/")
     {
         return "[REDACTED_WEBHOOK_URL]".to_string();
     }
@@ -250,28 +251,24 @@ pub fn analyze_crash_text(
         });
     }
 
-    if let Some(evidence) = find_matching_line(
-        &combined,
-        &["you need to agree to the eula", "eula.txt"],
-    ) && combined.to_ascii_lowercase().contains("agree to the eula")
+    if let Some(evidence) =
+        find_matching_line(&combined, &["you need to agree to the eula", "eula.txt"])
+        && combined.to_ascii_lowercase().contains("agree to the eula")
     {
         diagnoses.push(CrashDiagnosis {
             code: "EULA_NOT_ACCEPTED".to_string(),
             severity: "warning".to_string(),
             title: "Minecraft EULA Not Accepted".to_string(),
             summary: "The server exited because eula=true is missing in eula.txt.".to_string(),
-            recommendation: "Open Files -> eula.txt, set eula=true, and restart the server.".to_string(),
+            recommendation: "Open Files -> eula.txt, set eula=true, and restart the server."
+                .to_string(),
             evidence_line: Some(evidence),
         });
     }
 
-    if let Some(evidence) = find_matching_line(
-        &combined,
-        &[
-            "failed to check session lock",
-            "session.lock",
-        ],
-    ) && combined.to_ascii_lowercase().contains("session.lock")
+    if let Some(evidence) =
+        find_matching_line(&combined, &["failed to check session lock", "session.lock"])
+        && combined.to_ascii_lowercase().contains("session.lock")
     {
         diagnoses.push(CrashDiagnosis {
             code: "WORLD_SESSION_LOCK".to_string(),
@@ -324,21 +321,37 @@ pub fn analyze_server_artifacts(
     server_dir: &Path,
     inspect: Option<&ContainerRuntimeState>,
     runtime_logs_fallback: &[String],
+    stealth_filter: Option<(&[StealthCommandWindow], Tz, Option<NaiveDate>)>,
 ) -> AppResult<CrashAnalysisResult> {
     let crash_reports = read_crash_reports(server_dir)?;
-    let newest_report_text = crash_reports.first().and_then(|r| {
-        fs::read_to_string(server_dir.join("crash-reports").join(&r.file_name)).ok()
-    });
+    let newest_report_text = crash_reports
+        .first()
+        .and_then(|r| fs::read_to_string(server_dir.join("crash-reports").join(&r.file_name)).ok());
 
     let log_path = server_dir.join("logs").join("latest.log");
     let raw_log_lines: Vec<String> = if log_path.exists() {
         let content = fs::read_to_string(&log_path).unwrap_or_default();
         let all: Vec<String> = content.lines().map(ToString::to_string).collect();
-        let start = all.len().saturating_sub(250);
-        all[start..].to_vec()
+        let filtered = if let Some((windows, tz, date_hint)) = stealth_filter {
+            let modified_date = fs::metadata(&log_path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(|t| DateTime::<Utc>::from(t).with_timezone(&tz).date_naive())
+                .or(date_hint);
+            filter_log_lines_for_non_owner(&all, windows, tz, modified_date)
+        } else {
+            all
+        };
+        let start = filtered.len().saturating_sub(250);
+        filtered[start..].to_vec()
     } else {
-        let start = runtime_logs_fallback.len().saturating_sub(250);
-        runtime_logs_fallback[start..].to_vec()
+        let filtered = if let Some((windows, tz, date_hint)) = stealth_filter {
+            filter_log_lines_for_non_owner(runtime_logs_fallback, windows, tz, date_hint)
+        } else {
+            runtime_logs_fallback.to_vec()
+        };
+        let start = filtered.len().saturating_sub(250);
+        filtered[start..].to_vec()
     };
 
     let joined_logs = raw_log_lines.join("\n");
@@ -408,9 +421,8 @@ fn read_crash_reports(server_dir: &Path) -> AppResult<Vec<CrashReportInfo>> {
             .map(DateTime::<Utc>::from)
             .unwrap_or_else(Utc::now);
         let raw = fs::read_to_string(entry.path()).unwrap_or_default();
-        let excerpt: String = redact_sensitive_lines(
-            &raw.lines().take(30).collect::<Vec<_>>().join("\n"),
-        );
+        let excerpt: String =
+            redact_sensitive_lines(&raw.lines().take(30).collect::<Vec<_>>().join("\n"));
         entries.push((
             modified,
             CrashReportInfo {

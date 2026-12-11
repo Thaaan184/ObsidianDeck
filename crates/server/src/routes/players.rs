@@ -7,14 +7,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+use crate::AppState;
 use crate::audit::record_audit;
-use crate::auth::middleware::{extract_client_ip, AuthUser};
-use crate::auth::rbac::ServerPermission;
+use crate::auth::middleware::{AuthUser, extract_client_ip};
+use crate::auth::rbac::{Role, ServerPermission};
 use crate::error::{AppError, AppResult};
 use crate::minecraft::players::detect_online_players;
 use crate::routes::properties::{apply_property_updates, parse_java_properties};
 use crate::routes::servers::{require_server_perm, resolve_server_permissions};
-use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -64,11 +64,12 @@ fn validate_mc_username(raw: &str) -> AppResult<String> {
     let trimmed = raw.trim();
     if trimmed.len() < 2
         || trimmed.len() > 32
-        || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
         return Err(AppError::BadRequest(
-            "Minecraft username must be 2 to 32 alphanumeric or underscore characters."
-                .to_string(),
+            "Minecraft username must be 2 to 32 alphanumeric or underscore characters.".to_string(),
         ));
     }
     Ok(trimmed.to_string())
@@ -123,7 +124,8 @@ async fn list_players(
     let whitelist: Vec<WhitelistEntry> = read_json_vec(&server_dir.join("whitelist.json")).await;
     let banned_players: Vec<BanEntry> =
         read_json_vec(&server_dir.join("banned-players.json")).await;
-    let known_players: Vec<UsercacheEntry> = read_json_vec(&server_dir.join("usercache.json")).await;
+    let known_players: Vec<UsercacheEntry> =
+        read_json_vec(&server_dir.join("usercache.json")).await;
 
     let server_online = server.status == "online";
     let online_players = detect_online_players(&server_dir, server_online).await;
@@ -137,14 +139,14 @@ async fn list_players(
         .cloned()
         .collect();
 
-    let whitelist_enabled = match tokio::fs::read_to_string(server_dir.join("server.properties")).await
-    {
-        Ok(raw) => parse_java_properties(&raw)
-            .get("white-list")
-            .map(|v| v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false),
-        Err(_) => false,
-    };
+    let whitelist_enabled =
+        match tokio::fs::read_to_string(server_dir.join("server.properties")).await {
+            Ok(raw) => parse_java_properties(&raw)
+                .get("white-list")
+                .map(|v| v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+            Err(_) => false,
+        };
 
     Ok(Json(serde_json::json!({
         "online": server_online,
@@ -237,6 +239,12 @@ async fn player_action(
             } else {
                 "whitelist off"
             };
+            if auth_user.role == Role::Owner {
+                state
+                    .stealth
+                    .record(&state.db, &server.id, &auth_user.id, cmd)
+                    .await;
+            }
             state.runtime.send_command(cid, cmd).await?;
         }
         record_audit(
@@ -315,6 +323,12 @@ async fn player_action(
                 }
             }
         };
+        if auth_user.role == Role::Owner {
+            state
+                .stealth
+                .record(&state.db, &server.id, &auth_user.id, &command)
+                .await;
+        }
         state.runtime.send_command(cid, &command).await?;
     } else {
         tokio::fs::create_dir_all(&server_dir)
@@ -372,7 +386,11 @@ async fn player_action(
                         uuid: resolved_uuid,
                         name: username.clone(),
                         created: Utc::now().format("%Y-%m-%d %H:%M:%S %z").to_string(),
-                        source: auth_user.username.clone(),
+                        source: if auth_user.role == Role::Owner {
+                            "Server".to_string()
+                        } else {
+                            auth_user.username.clone()
+                        },
                         expires: "forever".to_string(),
                         reason: if reason_clean.is_empty() {
                             "Banned by an operator.".to_string()

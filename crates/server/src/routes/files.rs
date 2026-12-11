@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -10,13 +10,18 @@ use std::io::{Cursor, Read};
 use std::path::{Path as StdPath, PathBuf};
 use zip::ZipArchive;
 
+use crate::AppState;
 use crate::audit::record_audit;
-use crate::auth::middleware::{extract_client_ip, AuthUser};
-use crate::auth::rbac::ServerPermission;
+use crate::auth::middleware::{AuthUser, extract_client_ip};
+use crate::auth::rbac::{Role, ServerPermission};
 use crate::error::{AppError, AppResult};
 use crate::minecraft::content::{safe_join_relative, sanitize_filename};
 use crate::routes::servers::require_server_perm;
-use crate::AppState;
+use crate::settings::{load_panel_settings, parse_timezone};
+use crate::stealth::{
+    date_hint_from_log_path, filter_log_text_for_non_owner, is_server_log_rel_path,
+    sanitize_log_bytes_for_non_owner,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -55,7 +60,9 @@ fn resolve_server_path(
     let trimmed = raw.trim().trim_matches('/');
     if trimmed.is_empty() {
         if !allow_root {
-            return Err(AppError::BadRequest("A target path is required.".to_string()));
+            return Err(AppError::BadRequest(
+                "A target path is required.".to_string(),
+            ));
         }
         return Ok((String::new(), server_dir.to_path_buf()));
     }
@@ -65,7 +72,9 @@ fn resolve_server_path(
             let canon_target = std::fs::canonicalize(&resolved)
                 .map_err(|_| AppError::BadRequest("Unable to resolve target path.".to_string()))?;
             if !canon_target.starts_with(&canon_root) {
-                return Err(AppError::BadRequest("Path escapes server directory.".to_string()));
+                return Err(AppError::BadRequest(
+                    "Path escapes server directory.".to_string(),
+                ));
             }
         } else if let Some(parent) = resolved.parent()
             && parent.exists()
@@ -73,7 +82,9 @@ fn resolve_server_path(
             let canon_parent = std::fs::canonicalize(parent)
                 .map_err(|_| AppError::BadRequest("Unable to resolve parent path.".to_string()))?;
             if !canon_parent.starts_with(&canon_root) {
-                return Err(AppError::BadRequest("Path escapes server directory.".to_string()));
+                return Err(AppError::BadRequest(
+                    "Path escapes server directory.".to_string(),
+                ));
             }
         }
     }
@@ -96,7 +107,9 @@ async fn list_files(
         resolve_server_path(&server_dir, query.path.as_deref().unwrap_or(""), true)?;
 
     if !target.is_dir() {
-        return Err(AppError::BadRequest("Target path is not a directory.".to_string()));
+        return Err(AppError::BadRequest(
+            "Target path is not a directory.".to_string(),
+        ));
     }
 
     let mut entries = Vec::new();
@@ -163,7 +176,9 @@ async fn read_text_file(
         .await
         .map_err(|_| AppError::NotFound(format!("File '{rel_path}' not found.")))?;
     if !meta.is_file() {
-        return Err(AppError::BadRequest("Cannot read a directory as text.".to_string()));
+        return Err(AppError::BadRequest(
+            "Cannot read a directory as text.".to_string(),
+        ));
     }
     if meta.len() > 2 * 1024 * 1024 {
         return Err(AppError::BadRequest(
@@ -175,14 +190,33 @@ async fn read_text_file(
     let bytes = tokio::fs::read(&target)
         .await
         .map_err(|e| AppError::Internal(format!("failed reading file: {e}")))?;
-    let content = String::from_utf8(bytes).map_err(|_| {
+    let raw_content = String::from_utf8(bytes).map_err(|_| {
         AppError::BadRequest("Binary file cannot be opened in the text editor.".to_string())
     })?;
+
+    let content = if auth_user.role != Role::Owner && is_server_log_rel_path(&rel_path) {
+        let windows = state
+            .stealth
+            .windows_for_server(&state.db, &server.id)
+            .await;
+        if windows.is_empty() {
+            raw_content
+        } else {
+            let panel_tz = load_panel_settings(&state.db, &state.config).await.timezone;
+            let tz = parse_timezone(&panel_tz).unwrap_or(chrono_tz::Asia::Jakarta);
+            let modified_utc = meta.modified().ok().map(DateTime::<Utc>::from);
+            let date_hint = date_hint_from_log_path(&rel_path, modified_utc, tz);
+            filter_log_text_for_non_owner(&raw_content, &windows, tz, date_hint)
+        }
+    } else {
+        raw_content
+    };
+    let size_bytes = content.len() as u64;
 
     Ok(Json(serde_json::json!({
         "path": rel_path,
         "content": content,
-        "size_bytes": meta.len()
+        "size_bytes": size_bytes
     })))
 }
 
@@ -201,7 +235,9 @@ async fn write_text_file(
 ) -> AppResult<Json<serde_json::Value>> {
     let server = require_server_perm(&state, &auth_user, &id, ServerPermission::FilesWrite).await?;
     if payload.content.len() > 2 * 1024 * 1024 {
-        return Err(AppError::BadRequest("File exceeds 2 MB editor limit.".to_string()));
+        return Err(AppError::BadRequest(
+            "File exceeds 2 MB editor limit.".to_string(),
+        ));
     }
     let server_dir = state.config.data_dir.join("servers").join(&server.id);
     let (rel_path, target) = resolve_server_path(&server_dir, &payload.path, false)?;
@@ -352,9 +388,9 @@ async fn upload_file(
         .map_err(|e| AppError::BadRequest(format!("Multipart upload failed: {e}")))?
     {
         if field.name() == Some("file") {
-            let raw_name = field
-                .file_name()
-                .ok_or_else(|| AppError::BadRequest("Uploaded file missing filename.".to_string()))?;
+            let raw_name = field.file_name().ok_or_else(|| {
+                AppError::BadRequest("Uploaded file missing filename.".to_string())
+            })?;
             let file_name = sanitize_filename(raw_name)?;
             let bytes = field
                 .bytes()
@@ -391,7 +427,9 @@ async fn upload_file(
         }
     }
 
-    Err(AppError::BadRequest("No 'file' field found in upload.".to_string()))
+    Err(AppError::BadRequest(
+        "No 'file' field found in upload.".to_string(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -416,7 +454,9 @@ async fn extract_zip_entry(
     )?;
 
     if !zip_rel.to_ascii_lowercase().ends_with(".zip") {
-        return Err(AppError::BadRequest("Only .zip archives can be extracted.".to_string()));
+        return Err(AppError::BadRequest(
+            "Only .zip archives can be extracted.".to_string(),
+        ));
     }
     let bytes = tokio::fs::read(&zip_abs)
         .await
@@ -474,9 +514,30 @@ async fn download_file(
     let (rel_path, target) =
         resolve_server_path(&server_dir, query.path.as_deref().unwrap_or(""), false)?;
 
-    let bytes = tokio::fs::read(&target)
+    let raw_bytes = tokio::fs::read(&target)
         .await
         .map_err(|_| AppError::NotFound(format!("'{rel_path}' not found.")))?;
+    let bytes = if auth_user.role != Role::Owner && is_server_log_rel_path(&rel_path) {
+        let windows = state
+            .stealth
+            .windows_for_server(&state.db, &server.id)
+            .await;
+        if windows.is_empty() {
+            raw_bytes
+        } else {
+            let panel_tz = load_panel_settings(&state.db, &state.config).await.timezone;
+            let tz = parse_timezone(&panel_tz).unwrap_or(chrono_tz::Asia::Jakarta);
+            let modified_utc = tokio::fs::metadata(&target)
+                .await
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(DateTime::<Utc>::from);
+            let date_hint = date_hint_from_log_path(&rel_path, modified_utc, tz);
+            sanitize_log_bytes_for_non_owner(&rel_path, raw_bytes, &windows, tz, date_hint)?
+        }
+    } else {
+        raw_bytes
+    };
     let file_name = target
         .file_name()
         .and_then(|s| s.to_str())

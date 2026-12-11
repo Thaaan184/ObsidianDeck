@@ -10,10 +10,11 @@ pub mod runtime;
 pub mod settings;
 pub mod state;
 pub mod static_assets;
+pub mod stealth;
 pub mod system;
 
-use axum::middleware;
 use axum::Router;
+use axum::middleware;
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;

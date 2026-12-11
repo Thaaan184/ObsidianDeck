@@ -1667,6 +1667,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cookie",
+ "flate2",
  "futures-util",
  "hex",
  "hmac",

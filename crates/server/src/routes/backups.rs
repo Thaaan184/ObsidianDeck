@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -12,19 +12,19 @@ use futures_util::stream;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
-use crate::alerts::{notify_panel_event, AlertLevel};
+use crate::AppState;
+use crate::alerts::{AlertLevel, notify_panel_event};
 use crate::audit::record_audit;
-use crate::auth::middleware::{extract_client_ip, AuthUser};
+use crate::auth::middleware::{AuthUser, extract_client_ip};
 use crate::auth::rbac::ServerPermission;
 use crate::error::{AppError, AppResult};
 use crate::minecraft::backups::{
-    create_server_backup, delete_backup_record, ensure_local_backup_file, extract_zstd_archive,
-    get_or_default_schedule, server_data_dir, upsert_schedule, BackupRecord,
-    UpdateBackupScheduleRequest,
+    BackupRecord, UpdateBackupScheduleRequest, create_server_backup, delete_backup_record,
+    ensure_local_backup_file, extract_zstd_archive, get_or_default_schedule, server_data_dir,
+    upsert_schedule,
 };
 use crate::routes::servers::require_server_perm;
 use crate::settings::load_panel_settings;
-use crate::AppState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -47,7 +47,8 @@ async fn list_backups(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
 
     let backups = sqlx::query_as::<_, BackupRecord>(
         "SELECT id, server_id, name, file_name, storage_backend, s3_key, size_bytes, sha256, status, created_by, created_at
@@ -74,7 +75,8 @@ async fn create_backup(
     Path(id): Path<String>,
     Json(payload): Json<CreateBackupRequest>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
 
     let is_running = matches!(server.status.as_str(), "online" | "running" | "starting");
     if is_running && let Some(ref cid) = server.container_id {
@@ -116,7 +118,10 @@ async fn create_backup(
     )
     .await;
 
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "backup": backup }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "backup": backup })),
+    ))
 }
 
 async fn update_backup_schedule(
@@ -126,7 +131,8 @@ async fn update_backup_schedule(
     Path(id): Path<String>,
     Json(payload): Json<UpdateBackupScheduleRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
     let schedule = upsert_schedule(&state, &server.id, payload).await?;
 
     record_audit(
@@ -173,7 +179,8 @@ async fn restore_backup(
     auth_user: AuthUser,
     Path((id, backup_id)): Path<(String, String)>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
     let backup = find_backup_for_server(&state, &server.id, &backup_id).await?;
     let archive_path = ensure_local_backup_file(&state, &backup).await?;
 
@@ -213,16 +220,18 @@ async fn restore_backup(
     )
     .await;
 
-    notify_panel_event(
-        &state,
-        AlertLevel::Warning,
-        format!("Backup Restored: {}", server.name),
-        format!(
-            "User `{}` restored backup `{}` (`{}`). Start server when ready.",
-            auth_user.username, backup.name, backup.file_name
-        ),
-        vec![("Server ID", server.id.clone(), true)],
-    );
+    if auth_user.role != crate::auth::rbac::Role::Owner {
+        notify_panel_event(
+            &state,
+            AlertLevel::Warning,
+            format!("Backup Restored: {}", server.name),
+            format!(
+                "User `{}` restored backup `{}` (`{}`). Start server when ready.",
+                auth_user.username, backup.name, backup.file_name
+            ),
+            vec![("Server ID", server.id.clone(), true)],
+        );
+    }
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -236,7 +245,8 @@ async fn download_backup(
     auth_user: AuthUser,
     Path((id, backup_id)): Path<(String, String)>,
 ) -> AppResult<Response> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
     let backup = find_backup_for_server(&state, &server.id, &backup_id).await?;
     let archive_path = ensure_local_backup_file(&state, &backup).await?;
     let file = tokio::fs::File::open(&archive_path).await?;
@@ -276,7 +286,8 @@ async fn delete_backup(
     auth_user: AuthUser,
     Path((id, backup_id)): Path<(String, String)>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::BackupsManage).await?;
     let backup = find_backup_for_server(&state, &server.id, &backup_id).await?;
 
     delete_backup_record(&state, &backup).await?;

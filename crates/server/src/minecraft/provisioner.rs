@@ -41,6 +41,7 @@ pub async fn provision_server_files(
              enable-rcon=true\n\
              rcon.port=25575\n\
              rcon.password={rcon_password}\n\
+             broadcast-console-to-ops=false\n\
              view-distance=10\n"
         );
         tokio::fs::write(server_dir.join("server.properties"), properties.as_bytes())

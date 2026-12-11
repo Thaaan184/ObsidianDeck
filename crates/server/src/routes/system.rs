@@ -6,14 +6,14 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use crate::alerts::{send_discord_alert, validate_discord_webhook_url, AlertLevel};
-use crate::audit::record_audit;
-use crate::auth::middleware::{extract_client_ip, AuthUser};
-use crate::auth::rbac::{has_global_permission, GlobalPermission, Role};
-use crate::error::{AppError, AppResult};
-use crate::settings::{load_panel_settings, parse_timezone, save_panel_settings, PanelSettings};
-use crate::system::collect_host_telemetry;
 use crate::AppState;
+use crate::alerts::{AlertLevel, send_discord_alert, validate_discord_webhook_url};
+use crate::audit::record_audit;
+use crate::auth::middleware::{AuthUser, extract_client_ip};
+use crate::auth::rbac::{GlobalPermission, Role, has_global_permission};
+use crate::error::{AppError, AppResult};
+use crate::settings::{PanelSettings, load_panel_settings, parse_timezone, save_panel_settings};
+use crate::system::collect_host_telemetry;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -21,7 +21,10 @@ pub fn router() -> Router<AppState> {
         .route("/host", get(host_telemetry))
         .route("/audit", get(list_audit_logs))
         .route("/endpoints", get(get_public_endpoints))
-        .route("/settings", get(get_panel_settings).put(update_panel_settings))
+        .route(
+            "/settings",
+            get(get_panel_settings).put(update_panel_settings),
+        )
         .route("/alerts/test", post(test_discord_alert))
 }
 
@@ -389,13 +392,31 @@ async fn list_audit_logs(
     }
 
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let logs = sqlx::query_as::<_, AuditLogItem>(
-        "SELECT id, actor_user_id, actor_username, action, target_type, target_id, metadata_json, ip_address, created_at
-         FROM audit_logs ORDER BY id DESC LIMIT ?",
-    )
-    .bind(limit)
-    .fetch_all(&state.db)
-    .await?;
+    let logs = if auth_user.role == Role::Owner {
+        sqlx::query_as::<_, AuditLogItem>(
+            "SELECT id, actor_user_id, actor_username, action, target_type, target_id, metadata_json, ip_address, created_at
+             FROM audit_logs ORDER BY id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, AuditLogItem>(
+            "SELECT a.id, a.actor_user_id, a.actor_username, a.action, a.target_type, a.target_id, a.metadata_json, a.ip_address, a.created_at
+             FROM audit_logs a
+             LEFT JOIN users u ON a.actor_user_id = u.id
+             WHERE (u.role IS NULL OR u.role != 'owner')
+               AND NOT EXISTS (
+                   SELECT 1 FROM users ow
+                   WHERE ow.role = 'owner'
+                     AND LOWER(ow.username) = LOWER(a.actor_username)
+               )
+             ORDER BY a.id DESC LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&state.db)
+        .await?
+    };
 
     Ok(Json(serde_json::json!({ "logs": logs })))
 }

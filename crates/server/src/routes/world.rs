@@ -12,16 +12,16 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
-use crate::alerts::{notify_panel_event, AlertLevel};
+use crate::AppState;
+use crate::alerts::{AlertLevel, notify_panel_event};
 use crate::audit::record_audit;
-use crate::auth::middleware::{extract_client_ip, AuthUser};
+use crate::auth::middleware::{AuthUser, extract_client_ip};
 use crate::auth::rbac::ServerPermission;
 use crate::error::{AppError, AppResult};
 use crate::minecraft::backups::{create_server_backup, server_data_dir};
 use crate::minecraft::content::safe_join_relative;
 use crate::routes::properties::{apply_property_updates, parse_java_properties};
 use crate::routes::servers::{require_server_perm, resolve_server_permissions};
-use crate::AppState;
 
 const MAX_WORLD_ZIP_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
 
@@ -258,22 +258,24 @@ async fn reset_world(
     )
     .await;
 
-    notify_panel_event(
-        &state,
-        AlertLevel::Warning,
-        format!("World Reset: {}", server.name),
-        format!(
-            "World `{}` was reset by `{}` (seed: {}).",
-            level_name,
-            auth_user.username,
-            if clean_seed.is_empty() {
-                "random"
-            } else {
-                &clean_seed
-            }
-        ),
-        vec![],
-    );
+    if auth_user.role != crate::auth::rbac::Role::Owner {
+        notify_panel_event(
+            &state,
+            AlertLevel::Warning,
+            format!("World Reset: {}", server.name),
+            format!(
+                "World `{}` was reset by `{}` (seed: {}).",
+                level_name,
+                auth_user.username,
+                if clean_seed.is_empty() {
+                    "random"
+                } else {
+                    &clean_seed
+                }
+            ),
+            vec![],
+        );
+    }
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -492,7 +494,9 @@ async fn upload_world_zip(
 
     if !got_file {
         let _ = tokio::fs::remove_file(&tmp_zip).await;
-        return Err(AppError::BadRequest("Missing 'file' field in upload.".into()));
+        return Err(AppError::BadRequest(
+            "Missing 'file' field in upload.".into(),
+        ));
     }
 
     if backup_first && server_dir.exists() {
@@ -552,16 +556,18 @@ async fn upload_world_zip(
     )
     .await;
 
-    notify_panel_event(
-        &state,
-        AlertLevel::Warning,
-        format!("Custom World Uploaded: {}", server.name),
-        format!(
-            "User `{}` uploaded a custom world into `{}` ({} files).",
-            auth_user.username, level_name, files_extracted
-        ),
-        vec![],
-    );
+    if auth_user.role != crate::auth::rbac::Role::Owner {
+        notify_panel_event(
+            &state,
+            AlertLevel::Warning,
+            format!("Custom World Uploaded: {}", server.name),
+            format!(
+                "User `{}` uploaded a custom world into `{}` ({} files).",
+                auth_user.username, level_name, files_extracted
+            ),
+            vec![],
+        );
+    }
 
     Ok(Json(serde_json::json!({
         "ok": true,

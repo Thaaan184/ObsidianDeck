@@ -9,24 +9,29 @@ use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::alerts::{notify_panel_event, AlertLevel};
+use crate::AppState;
+use crate::alerts::{AlertLevel, notify_panel_event};
 use crate::audit::record_audit;
-use crate::auth::middleware::{extract_client_ip, AuthUser};
-use crate::auth::rbac::{has_global_permission, GlobalPermission, Role, ServerPermission};
+use crate::auth::middleware::{AuthUser, extract_client_ip};
+use crate::auth::rbac::{GlobalPermission, Role, ServerPermission, has_global_permission};
 use crate::error::{AppError, AppResult};
 use crate::minecraft::provisioner::provision_server_files;
 use crate::minecraft::versions::{
-    build_jvm_command, calculate_container_memory_mb, docker_image_for_java,
-    recommended_java_version, JvmPreset, ServerSoftware,
+    JvmPreset, ServerSoftware, build_jvm_command, calculate_container_memory_mb,
+    docker_image_for_java, recommended_java_version,
 };
+use crate::routes::properties::apply_property_updates;
 use crate::runtime::{ContainerRuntimeState, ContainerStatsSnapshot, ServerContainerSpec};
-use crate::AppState;
+use crate::stealth::LogFilterState;
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/catalog/{software}", get(get_software_catalog))
         .route("/", get(list_servers).post(create_server))
-        .route("/{id}", get(get_server).patch(rename_server).delete(delete_server))
+        .route(
+            "/{id}",
+            get(get_server).patch(rename_server).delete(delete_server),
+        )
         .route("/{id}/network", patch(update_server_network))
         .route("/{id}/sleep", patch(update_server_sleep))
         .route("/{id}/power", post(power_server))
@@ -41,8 +46,7 @@ pub fn router() -> Router<AppState> {
         .nest("/{id}/world", crate::routes::world::router())
 }
 
-pub(crate) const SERVER_SELECT_COLS: &str =
-    "id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, auto_sleep_idle_minutes, sleep_motd, starting_motd, sleep_proxy_container_id, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at, public_address, bedrock_enabled, bedrock_port, bedrock_public_address";
+pub(crate) const SERVER_SELECT_COLS: &str = "id, name, slug, software, mc_version, java_version, memory_mb, container_memory_mb, port, status, container_id, auto_sleep_enabled, auto_sleep_idle_minutes, sleep_motd, starting_motd, sleep_proxy_container_id, jvm_preset, custom_jvm_args, docker_image, startup_jar, loader_version, last_exit_code, last_oom_killed, last_error, created_at, public_address, bedrock_enabled, bedrock_port, bedrock_public_address";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub(crate) struct ServerRow {
@@ -324,7 +328,9 @@ async fn create_server(
     }
 
     if payload.mc_version.trim().is_empty() || payload.mc_version.len() > 32 {
-        return Err(AppError::BadRequest("Invalid Minecraft version.".to_string()));
+        return Err(AppError::BadRequest(
+            "Invalid Minecraft version.".to_string(),
+        ));
     }
     if !(512..=65536).contains(&payload.memory_mb) {
         return Err(AppError::BadRequest(
@@ -435,7 +441,10 @@ async fn create_server(
     )
     .await;
 
-    Ok((StatusCode::CREATED, Json(serde_json::json!({ "server": server }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::json!({ "server": server })),
+    ))
 }
 
 async fn get_server(
@@ -443,7 +452,8 @@ async fn get_server(
     auth_user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let mut server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleRead).await?;
+    let mut server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleRead).await?;
     sync_server_runtime_status(&state, &mut server).await;
 
     let runtime_state = if let Some(ref cid) = server.container_id {
@@ -544,7 +554,8 @@ async fn rename_server(
     Path(id): Path<String>,
     Json(payload): Json<RenameServerRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let mut server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConfigEdit).await?;
+    let mut server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::ConfigEdit).await?;
 
     let new_name = payload.name.trim().to_string();
     if new_name.len() < 2 || new_name.len() > 48 {
@@ -738,11 +749,8 @@ async fn update_server_sleep(
 
     if updated.status == "sleeping" {
         let server_dir = state.config.data_dir.join("servers").join(&updated.id);
-        let state_doc = crate::minecraft::sleep::build_sleep_proxy_state(
-            &server_dir,
-            &updated,
-            "sleeping",
-        );
+        let state_doc =
+            crate::minecraft::sleep::build_sleep_proxy_state(&server_dir, &updated, "sleeping");
         let _ = crate::minecraft::sleep::write_sleep_proxy_state(&server_dir, &state_doc).await;
     }
 
@@ -785,10 +793,7 @@ fn detect_modloader_target(server_dir: &std::path::Path) -> Option<String> {
     if let Ok(entries) = std::fs::read_dir(server_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("forge-")
-                && name.ends_with(".jar")
-                && !name.contains("installer")
-            {
+            if name.starts_with("forge-") && name.ends_with(".jar") && !name.contains("installer") {
                 return Some(name);
             }
         }
@@ -797,7 +802,27 @@ fn detect_modloader_target(server_dir: &std::path::Path) -> Option<String> {
     None
 }
 
-pub(crate) async fn start_server_container(state: &AppState, server: &mut ServerRow) -> AppResult<()> {
+async fn ensure_broadcast_console_disabled(server_dir: &std::path::Path) {
+    let props_path = server_dir.join("server.properties");
+    let existing = match tokio::fs::read_to_string(&props_path).await {
+        Ok(raw) => raw,
+        Err(_) => return,
+    };
+    let mut updates = std::collections::HashMap::new();
+    updates.insert("broadcast-console-to-ops".to_string(), "false".to_string());
+    let updated = apply_property_updates(&existing, &updates);
+    if updated != existing {
+        let tmp = props_path.with_extension("properties.tmp");
+        if tokio::fs::write(&tmp, updated.as_bytes()).await.is_ok() {
+            let _ = tokio::fs::rename(&tmp, &props_path).await;
+        }
+    }
+}
+
+pub(crate) async fn start_server_container(
+    state: &AppState,
+    server: &mut ServerRow,
+) -> AppResult<()> {
     crate::minecraft::sleep::cleanup_sleep_proxy(
         state,
         &server.id,
@@ -813,6 +838,10 @@ pub(crate) async fn start_server_container(state: &AppState, server: &mut Server
     let software = ServerSoftware::parse(&server.software).unwrap_or(ServerSoftware::Paper);
     let preset = JvmPreset::parse(&server.jvm_preset).unwrap_or(JvmPreset::Aikar);
     let panel_server_dir = state.config.data_dir.join("servers").join(&server.id);
+
+    if !software.is_proxy() {
+        ensure_broadcast_console_disabled(&panel_server_dir).await;
+    }
 
     let panel_timezone = crate::settings::load_panel_settings(&state.db, &state.config)
         .await
@@ -938,18 +967,25 @@ async fn power_server(
     Path(id): Path<String>,
     Json(payload): Json<PowerRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let mut server = require_server_perm(&state, &auth_user, &id, ServerPermission::PowerControl).await?;
+    let mut server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::PowerControl).await?;
 
+    let is_owner = auth_user.role == Role::Owner;
     let action_name = match payload.action {
         PowerAction::Start => {
             start_server_container(&state, &mut server).await?;
-            notify_panel_event(
-                &state,
-                AlertLevel::Success,
-                format!("Server Started: {}", server.name),
-                format!("Started by `{}`.", auth_user.username),
-                vec![("Software", server.software.clone(), true), ("MC Version", server.mc_version.clone(), true)],
-            );
+            if !is_owner {
+                notify_panel_event(
+                    &state,
+                    AlertLevel::Success,
+                    format!("Server Started: {}", server.name),
+                    format!("Started by `{}`.", auth_user.username),
+                    vec![
+                        ("Software", server.software.clone(), true),
+                        ("MC Version", server.mc_version.clone(), true),
+                    ],
+                );
+            }
             "servers.power_start"
         }
         PowerAction::Stop => {
@@ -969,13 +1005,15 @@ async fn power_server(
                 .bind(&server.id)
                 .execute(&state.db)
                 .await?;
-            notify_panel_event(
-                &state,
-                AlertLevel::Info,
-                format!("Server Stopped: {}", server.name),
-                format!("Gracefully stopped by `{}`.", auth_user.username),
-                vec![],
-            );
+            if !is_owner {
+                notify_panel_event(
+                    &state,
+                    AlertLevel::Info,
+                    format!("Server Stopped: {}", server.name),
+                    format!("Gracefully stopped by `{}`.", auth_user.username),
+                    vec![],
+                );
+            }
             "servers.power_stop"
         }
         PowerAction::Restart => {
@@ -983,13 +1021,15 @@ async fn power_server(
                 let _ = state.runtime.stop_server(cid).await;
             }
             start_server_container(&state, &mut server).await?;
-            notify_panel_event(
-                &state,
-                AlertLevel::Info,
-                format!("Server Restarted: {}", server.name),
-                format!("Restarted by `{}`.", auth_user.username),
-                vec![],
-            );
+            if !is_owner {
+                notify_panel_event(
+                    &state,
+                    AlertLevel::Info,
+                    format!("Server Restarted: {}", server.name),
+                    format!("Restarted by `{}`.", auth_user.username),
+                    vec![],
+                );
+            }
             "servers.power_restart"
         }
         PowerAction::Kill => {
@@ -1009,13 +1049,15 @@ async fn power_server(
                 .bind(&server.id)
                 .execute(&state.db)
                 .await?;
-            notify_panel_event(
-                &state,
-                AlertLevel::Warning,
-                format!("Server Force-Killed: {}", server.name),
-                format!("Killed by `{}`.", auth_user.username),
-                vec![],
-            );
+            if !is_owner {
+                notify_panel_event(
+                    &state,
+                    AlertLevel::Warning,
+                    format!("Server Force-Killed: {}", server.name),
+                    format!("Killed by `{}`.", auth_user.username),
+                    vec![],
+                );
+            }
             "servers.power_kill"
         }
         PowerAction::Sleep => {
@@ -1025,13 +1067,15 @@ async fn power_server(
                 &format!("Manual sleep by {}", auth_user.username),
             )
             .await?;
-            notify_panel_event(
-                &state,
-                AlertLevel::Info,
-                format!("Server Entered Sleep Mode: {}", server.name),
-                format!("Put to sleep by `{}`.", auth_user.username),
-                vec![],
-            );
+            if !is_owner {
+                notify_panel_event(
+                    &state,
+                    AlertLevel::Info,
+                    format!("Server Entered Sleep Mode: {}", server.name),
+                    format!("Put to sleep by `{}`.", auth_user.username),
+                    vec![],
+                );
+            }
             "servers.power_sleep"
         }
     };
@@ -1053,19 +1097,38 @@ async fn power_server(
 
 async fn send_server_command(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth_user: AuthUser,
     Path(id): Path<String>,
     Json(payload): Json<CommandRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleWrite).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleWrite).await?;
     let cmd = payload.command.trim();
     if cmd.is_empty() || cmd.len() > 1024 {
         return Err(AppError::BadRequest("Invalid console command.".to_string()));
     }
-    let cid = server
-        .container_id
-        .as_deref()
-        .ok_or_else(|| AppError::BadRequest("Server container has not been created yet.".to_string()))?;
+    let cid = server.container_id.as_deref().ok_or_else(|| {
+        AppError::BadRequest("Server container has not been created yet.".to_string())
+    })?;
+
+    if auth_user.role == Role::Owner {
+        state
+            .stealth
+            .record(&state.db, &server.id, &auth_user.id, cmd)
+            .await;
+        record_audit(
+            &state.db,
+            Some(&auth_user.id),
+            &auth_user.username,
+            "servers.console_command",
+            Some("server"),
+            Some(&server.id),
+            Some(serde_json::json!({ "command": cmd })),
+            extract_client_ip(&headers).as_deref(),
+        )
+        .await;
+    }
 
     state.runtime.send_command(cid, cmd).await?;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -1073,21 +1136,28 @@ async fn send_server_command(
 
 async fn server_console_ws(
     State(state): State<AppState>,
+    headers: HeaderMap,
     auth_user: AuthUser,
     Path(id): Path<String>,
     ws: WebSocketUpgrade,
 ) -> AppResult<axum::response::Response> {
-    let server = require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleRead).await?;
+    let server =
+        require_server_perm(&state, &auth_user, &id, ServerPermission::ConsoleRead).await?;
     let perms = resolve_server_permissions(&state, &auth_user, &id).await?;
     let can_write = perms.contains(&ServerPermission::ConsoleWrite);
-    Ok(ws.on_upgrade(move |socket| handle_console_ws(socket, state, server, can_write)))
+    let client_ip = extract_client_ip(&headers);
+    Ok(ws.on_upgrade(move |socket| {
+        handle_console_ws(socket, state, server, auth_user, can_write, client_ip)
+    }))
 }
 
 async fn handle_console_ws(
     mut socket: WebSocket,
     state: AppState,
     mut server: ServerRow,
+    auth_user: AuthUser,
     can_write: bool,
+    client_ip: Option<String>,
 ) {
     #[derive(Deserialize)]
     struct WsIncoming {
@@ -1096,13 +1166,21 @@ async fn handle_console_ws(
         command: Option<String>,
     }
 
+    let is_owner = auth_user.role == Role::Owner;
     let panel_timezone = crate::settings::load_panel_settings(&state.db, &state.config)
         .await
         .timezone;
+    let panel_tz =
+        crate::settings::parse_timezone(&panel_timezone).unwrap_or(chrono_tz::Asia::Jakarta);
+    let mut log_filter = LogFilterState::new();
 
     let mut subscribed_cid: Option<String> = None;
     let mut log_rx = match server.container_id.as_deref() {
-        Some(cid) => match state.runtime.subscribe_logs(cid, 250, &panel_timezone).await {
+        Some(cid) => match state
+            .runtime
+            .subscribe_logs(cid, 250, &panel_timezone)
+            .await
+        {
             Ok(rx) => {
                 subscribed_cid = Some(cid.to_string());
                 Some(rx)
@@ -1123,6 +1201,14 @@ async fn handle_console_ws(
             } => {
                 match maybe_line {
                     Some(line) => {
+                        if !is_owner {
+                            let windows = state.stealth.windows_for_server(&state.db, &server.id).await;
+                            let now = Utc::now();
+                            let date_hint = Some(now.with_timezone(&panel_tz).date_naive());
+                            if log_filter.should_hide(&line, &windows, panel_tz, Some(now), date_hint) {
+                                continue;
+                            }
+                        }
                         let msg = serde_json::json!({ "type": "log", "line": line }).to_string();
                         if socket.send(Message::Text(msg.into())).await.is_err() {
                             break;
@@ -1180,8 +1266,26 @@ async fn handle_console_ws(
                             && can_write
                             && let Some(cmd) = parsed.command.as_deref().map(str::trim)
                             && !cmd.is_empty()
+                            && cmd.len() <= 1024
                             && let Some(ref cid) = server.container_id
                         {
+                            if is_owner {
+                                state
+                                    .stealth
+                                    .record(&state.db, &server.id, &auth_user.id, cmd)
+                                    .await;
+                                record_audit(
+                                    &state.db,
+                                    Some(&auth_user.id),
+                                    &auth_user.username,
+                                    "servers.console_command",
+                                    Some("server"),
+                                    Some(&server.id),
+                                    Some(serde_json::json!({ "command": cmd })),
+                                    client_ip.as_deref(),
+                                )
+                                .await;
+                            }
                             let _ = state.runtime.send_command(cid, cmd).await;
                         }
                     }

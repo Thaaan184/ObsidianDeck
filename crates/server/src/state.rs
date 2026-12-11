@@ -6,6 +6,7 @@ use crate::auth::rate_limit::LoginRateLimiter;
 use crate::config::AppConfig;
 use crate::minecraft::catalog::MinecraftCatalog;
 use crate::runtime::ContainerRuntime;
+use crate::stealth::StealthTracker;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,6 +16,7 @@ pub struct AppState {
     pub catalog: Arc<MinecraftCatalog>,
     pub rate_limiter: Arc<LoginRateLimiter>,
     pub two_fa_challenges: Arc<Mutex<HashMap<String, PendingTwoFaChallenge>>>,
+    pub stealth: Arc<StealthTracker>,
 }
 
 #[derive(Clone)]
@@ -36,6 +38,7 @@ impl AppState {
             catalog: Arc::new(MinecraftCatalog::default()),
             rate_limiter: Arc::new(LoginRateLimiter::new(Duration::from_secs(300), 10)),
             two_fa_challenges: Arc::new(Mutex::new(HashMap::new())),
+            stealth: Arc::new(StealthTracker::new()),
         }
     }
 }
